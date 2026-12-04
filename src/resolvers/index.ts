@@ -41,7 +41,13 @@ function define(name: string, handler: (payload: Record<string, unknown>, contex
 }
 
 // Jira issue panel
-define('getIssueState', (_payload, context) => shipgate.evaluate(issueKeyOf(context), caller(context)));
+define('getIssueState', (_payload, context) => shipgate.issuePanelState(issueKeyOf(context), caller(context)));
+define('requestGate', (payload, context) =>
+  shipgate.requestGate(
+    { issueKey: issueKeyOf(context), scope: payload.scope, ttlMinutes: payload.ttlMinutes, maxUses: payload.maxUses },
+    caller(context),
+  ),
+);
 define('approveGate', (payload, context) => shipgate.approveGate({ ...payload, issueKey: issueKeyOf(context) }, caller(context)));
 define('revokeGate', (payload, context) =>
   shipgate.revokeGate({ issueKey: issueKeyOf(context), gateId: payload.gateId, reason: payload.reason }, caller(context)),

@@ -223,6 +223,35 @@ modules:
           required: false
           description: Jira project key such as SHIP. Defaults to the project of the work item in view.
 
+  jira:issuePanel:
+    - key: shipgate-issue-panel
+      resource: issue-panel
+      resolver:
+        function: resolver
+      render: native
+      title: ShipGate
+      icon: resource:icons;shipgate.svg
+
+  jira:projectPage:
+    - key: shipgate-project-page
+      resource: project-page
+      resolver:
+        function: resolver
+      render: native
+      title: ShipGate
+      icon: resource:icons;shipgate.svg
+
+  confluence:contentBylineItem:
+    - key: shipgate-page-byline
+      resource: page-byline
+      resolver:
+        function: resolver
+      render: native
+      title: ShipGate
+      tooltip: Scan this page for exposed secrets
+      icon: resource:icons;shipgate.svg
+      viewportContainer: popup
+
   trigger:
     - key: jira-issue-secret-scan
       function: issue-trigger-fn
@@ -240,6 +269,8 @@ modules:
       # No ignoreSelf here: Forge supports it for Jira events only. The app never writes to pages, so there is no loop.
 
   function:
+    - key: resolver
+      handler: index.resolver
     - key: evaluate-fn
       handler: index.evaluateReleaseReadiness
     - key: scan-fn
@@ -258,6 +289,16 @@ modules:
       handler: index.onJiraIssueEvent
     - key: page-trigger-fn
       handler: index.onConfluencePageEvent
+
+resources:
+  - key: issue-panel
+    path: src/frontend/issue-panel.tsx
+  - key: project-page
+    path: src/frontend/project-page.tsx
+  - key: page-byline
+    path: src/frontend/page-byline.tsx
+  - key: icons
+    path: static/icons
 
 permissions:
   scopes:

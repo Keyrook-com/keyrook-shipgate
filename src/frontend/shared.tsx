@@ -1,0 +1,185 @@
+/**
+ * Helpers shared by the three UI Kit surfaces (Jira issue panel, Jira project
+ * page, Confluence byline). Only types are imported from the backend, so no
+ * server code ends up in the frontend bundle.
+ */
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { invoke, showFlag } from '@forge/bridge';
+import { Lozenge, SectionMessage, Spinner, Stack, Text } from '@forge/react';
+import type { Verdict } from '../core/context-engine';
+import type { Severity } from '../core/detectors';
+import type { StoredFinding } from '../core/findings';
+import type { GateLifecycle } from '../core/project-summary';
+import type { LocationKind } from '../core/secret-scanner';
+
+type ResolverResult<T> = { ok: true; data: T } | { ok: false; error?: string; message?: string };
+
+export class ResolverError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** Calls a resolver and unwraps the `{ ok, data }` envelope. */
+export async function call<T>(name: string, payload: Record<string, unknown> = {}): Promise<T> {
+  const result = (await invoke(name, payload)) as ResolverResult<T> | undefined;
+  if (!result) throw new ResolverError('INTERNAL', 'ShipGate did not answer; try again shortly');
+  if (!result.ok) throw new ResolverError(result.error ?? 'INTERNAL', result.message ?? 'ShipGate hit an unexpected error');
+  return result.data;
+}
+
+export const messageOf = (error: unknown) =>
+  error instanceof Error && error.message ? error.message : 'Something went wrong; try again shortly';
+
+/** Loads resolver data on mount; `reload` keeps the last good data visible while refreshing. */
+export function useResolverData<T>(name: string) {
+  const [data, setData] = useState<T | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [loading, setLoading] = useState(true);
+  const reload = useCallback(async () => {
+    setLoading(true);
+    try {
+      setData(await call<T>(name));
+      setError(undefined);
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [name]);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  return { data, error, loading, reload };
+}
+
+let flagCounter = 0;
+export function flag(type: 'success' | 'error' | 'info' | 'warning', title: string, description?: string) {
+  flagCounter += 1;
+  showFlag({ id: `shipgate-${flagCounter}`, type, title, ...(description ? { description } : {}), isAutoDismiss: true });
+}
+
+/**
+ * Runs one mutation at a time and remembers which control started it, so
+ * only that button shows a spinner. Errors become flags, never thrown.
+ */
+export function useMutation() {
+  const [busy, setBusy] = useState<string | null>(null);
+  const running = useRef(false);
+  const run = useCallback(async <T,>(id: string, work: () => Promise<T>, success?: string): Promise<T | undefined> => {
+    if (running.current) return undefined;
+    running.current = true;
+    setBusy(id);
+    try {
+      const result = await work();
+      if (success) flag('success', success);
+      return result;
+    } catch (e) {
+      flag('error', 'ShipGate', messageOf(e));
+      return undefined;
+    } finally {
+      running.current = false;
+      setBusy(null);
+    }
+  }, []);
+  return { busy, run };
+}
+
+// ───────────────────────────── Formatting ─────────────────────────────
+
+export function relativeTime(at: number, now = Date.now()): string {
+  const diff = at - now;
+  const abs = Math.abs(diff);
+  const units: Array<[number, string]> = [
+    [86_400_000, 'day'],
+    [3_600_000, 'hour'],
+    [60_000, 'minute'],
+  ];
+  for (const [size, unit] of units) {
+    if (abs >= size) {
+      const n = Math.round(abs / size);
+      const label = `${n} ${unit}${n === 1 ? '' : 's'}`;
+      return diff < 0 ? `${label} ago` : `in ${label}`;
+    }
+  }
+  return diff < 0 ? 'just now' : 'in under a minute';
+}
+
+export const formatDate = (iso: string | undefined) => (iso ? new Date(iso).toISOString().slice(0, 10) : 'unknown');
+
+const VERDICT_LABEL: Record<Verdict, string> = {
+  SHIP_READY: 'Ship ready',
+  NEEDS_SIGNOFF: 'Needs sign-off',
+  BLOCKED_SECRETS: 'Blocked: leaked secrets',
+  BLOCKED_DEPENDENCY: 'Blocked: dependency',
+};
+export const verdictLabel = (verdict: Verdict) => VERDICT_LABEL[verdict];
+
+export const verdictMessageAppearance = (verdict: Verdict) =>
+  verdict === 'SHIP_READY' ? 'success' : verdict === 'NEEDS_SIGNOFF' ? 'warning' : 'error';
+
+export function VerdictLozenge({ verdict }: { verdict: Verdict }) {
+  const appearance = verdict === 'SHIP_READY' ? 'success' : verdict === 'NEEDS_SIGNOFF' ? 'moved' : 'removed';
+  return (
+    <Lozenge appearance={appearance} isBold>
+      {verdictLabel(verdict)}
+    </Lozenge>
+  );
+}
+
+export function SeverityLozenge({ severity }: { severity: Severity }) {
+  if (severity === 'CRITICAL') return <Lozenge appearance="removed" isBold>Critical</Lozenge>;
+  if (severity === 'HIGH') return <Lozenge appearance="removed">High</Lozenge>;
+  return <Lozenge appearance="moved">Medium</Lozenge>;
+}
+
+export function GateLozenge({ lifecycle }: { lifecycle: GateLifecycle }) {
+  const appearance = lifecycle === 'ACTIVE' ? 'success' : lifecycle === 'REVOKED' ? 'removed' : 'default';
+  return <Lozenge appearance={appearance}>{lifecycle.toLowerCase()}</Lozenge>;
+}
+
+export function FindingStatus({ finding }: { finding: Pick<StoredFinding, 'status' | 'presentInText'> }) {
+  if (finding.status === 'ROTATED') return <Lozenge appearance="success">Rotated</Lozenge>;
+  if (!finding.presentInText) return <Lozenge appearance="moved">Removed, not rotated</Lozenge>;
+  return <Lozenge appearance="removed">Exposed</Lozenge>;
+}
+
+const LOCATION_LABEL: Record<LocationKind, string> = {
+  'jira-summary': 'Summary',
+  'jira-description': 'Description',
+  'jira-comment': 'Comment',
+  'confluence-page': 'Confluence page',
+  text: 'Text',
+};
+export const locationLabel = (kind: LocationKind) => LOCATION_LABEL[kind] ?? kind;
+
+export const SCOPE_OPTIONS = [
+  { label: 'Staging deploy', value: 'staging-deploy' },
+  { label: 'Production release', value: 'prod-release' },
+  { label: 'Merge AI-authored pull request', value: 'agent-pr-merge' },
+];
+export const scopeLabel = (scope: string) => SCOPE_OPTIONS.find((o) => o.value === scope)?.label ?? scope;
+
+// ───────────────────────────── Layout bits ─────────────────────────────
+
+export function Loading({ label }: { label: string }) {
+  return (
+    <Stack space="space.100" alignInline="center">
+      <Spinner size="medium" label={label} />
+      <Text color="color.text.subtle">{label}</Text>
+    </Stack>
+  );
+}
+
+export function LoadError({ message }: { message: string }) {
+  return (
+    <SectionMessage appearance="error" title="ShipGate could not load">
+      <Text>{message}</Text>
+    </SectionMessage>
+  );
+}
+
+export const MASKED_NOTE = 'Values are masked. ShipGate stores only keyed fingerprints and never shows or keeps a raw secret.';

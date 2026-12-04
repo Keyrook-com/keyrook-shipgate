@@ -5,6 +5,7 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { cloudIdFrom, confluencePageAri, jiraIssueAri, projectKeyOf } from '../core/ari';
+import { verifyAuditChain } from '../core/audit';
 import { assessRelease, computeContextHash, type OpenFinding, type ShipAssessment } from '../core/context-engine';
 import {
   EMPTY_SIGNALS,
@@ -340,6 +341,13 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
 
 // ─────────────────────────── Release gates ───────────────────────────
 
+/** Evaluation plus what the issue panel needs to decide which controls to show. */
+export async function issuePanelState(issueKeyInput: unknown, caller: Caller, now = Date.now()) {
+  const evaluation = await evaluate(issueKeyInput, caller, now);
+  const canApprove = await atl.currentUserCanApprove(evaluation.issue.projectKey).catch(() => false);
+  return { ...evaluation, canApprove, viewerAccountId: caller.accountId };
+}
+
 export async function requestGate(input: unknown, caller: Caller, now = Date.now()) {
   requireUser(caller);
   const validated = validateGateRequest(input);
@@ -562,6 +570,8 @@ export async function projectOverview(projectKey: string, caller: Caller, now = 
     gates: gates.map((g) => toGateView(g, now)).sort((a, b) => b.issuedAt - a.issuedAt).slice(0, 20),
     pending: pending.sort((a, b) => b.requestedAt - a.requestedAt).slice(0, 20),
     audit,
+    // listAudit returns newest first; the chain check walks oldest to newest.
+    auditChain: verifyAuditChain([...audit].reverse()),
     canApprove: await atl.currentUserCanApprove(projectKey).catch(() => false),
   };
 }

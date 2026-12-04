@@ -13,7 +13,7 @@ Phase 1–2 code. Re-check anything marked Preview before the submission.
 | `rovo:mcp` minimum CLI | 13.3.0 |
 | `app.rovo` in `forge lint` | **Rejected by CLI 14.2.0** (`app should NOT have additional property 'rovo'`), so CLI 16 is needed |
 | Runtime | `nodejs24.x` (recommended), `nodejs22.x`, `nodejs20.x` |
-| `@forge/react` | 12.6.0, depends on `react ^18.2.0` (not React 19). It pulls ~1.3 GB of `@atlaskit/*`, so it is **not installed until Phase 3** (UI) |
+| `@forge/react` | 12.6.0, depends on `react ^18.2.0` (not React 19). It pulls ~1.3 GB of `@atlaskit/*`; installed for Phase 3 on 2026-12-04 together with `@forge/bridge` 7.4 |
 
 ## Rovo modules
 
@@ -74,9 +74,17 @@ Phase 1–2 code. Re-check anything marked Preview before the submission.
   `jira:projectPage`, `confluence:contentBylineItem` (`viewportContainer: modal|popup`, `dynamicProperties`).
 - UI Kit components used: DynamicTable, Lozenge, Badge, SectionMessage, ProgressBar, EmptyState, Modal, Form, Select,
   Textfield, Tabs, Stack/Inline/Box/xcss, Heading/Text, DonutChart/BarChart, Tag, Tooltip, User.
+- Verified against the installed types (`@atlaskit/forge-react-types`): `DynamicTable.emptyView` must be an element, not a string;
+  `Link` takes `href` and `openNewTab`; `User` takes `accountId`; charts (`DonutChart`) take `data` plus `colorAccessor`,
+  `valueAccessor` and `labelAccessor`; `showFlag` and `invoke` come from `@forge/bridge`.
+- Module icons may be `resource:<resource key>;<file>.svg` (the form the CLI checks for global modules), so ShipGate ships its own
+  `static/icons/shipgate.svg` and does not hot-link an external image. Resource keys are at most 23 characters.
+- `@forge/resolver` calls `getDefinitions()` as `({ call: { functionKey, payload }, context }, { principal })` and copies
+  `principal.accountId` into `context.accountId`. The tests call the resolver this way.
 
 ## Open questions to settle live (Phase 4)
 
 1. Can the free Codegeist dev site use Rovo, `rovo:mcp` external access and TWG curated queries?
 2. Does a TWG curated query return data on a brand-new site (where the graph may be sparse)? The REST fallback must cover the case where it does not.
 3. The Devpost rule pages (codegeist2026.devpost.com) return 403 to automated fetches. The exact bonus-prize criteria must be confirmed in a browser or through the Devpost MCP bridge.
+4. The UI Kit bundles are only built by `forge deploy`/`forge build`, which upload to Atlassian, so the three frontends are typechecked but not yet bundled. Check the first deploy's bundler output and render each surface once.

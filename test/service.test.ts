@@ -18,6 +18,7 @@ const { ShipGateError, approveGate, checkGate, evaluate, handleIssueEvent, markF
   await import('../src/services/shipgate');
 const { verifyAuditChain } = await import('../src/core/audit');
 const actions = await import('../src/actions');
+const { handler: resolverHandler } = await import('../src/resolvers');
 
 const CLOUD_ID = '0f2a6d1c-1111-4222-8333-944455556666';
 const LEAD = { accountId: 'acc-lead', principal: 'user' as const, via: 'ui' as const, cloudId: CLOUD_ID };
@@ -216,6 +217,48 @@ describe('project command center', () => {
     expect(overview.summary.openFindings.CRITICAL).toBeGreaterThanOrEqual(1);
     expect(overview.canApprove).toBe(true);
     expect(overview.audit.length).toBeGreaterThan(0);
+    expect(overview.auditChain).toEqual({ ok: true, length: overview.audit.length });
+  });
+
+  it('reports a tampered audit trail', async () => {
+    fakeSite.addIssue({ key: 'SHIP-1', description: adf(`hf_${r(34)}`) });
+    await scanProject('SHIP', LEAD, T0);
+    await requestGate({ issueKey: 'SHIP-1', scope: 'staging-deploy', ttlMinutes: 30, maxUses: 1 }, DEV, T0 + 1);
+    const [key, event] = [...fakeKvs.data.entries()].find(([k, v]) => k.startsWith('audit:SHIP:') && (v as { seq: number }).seq === 1)!;
+    fakeKvs.data.set(key, { ...(event as object), actor: 'someone-else' });
+    const overview = await projectOverview('SHIP', LEAD, T0 + 2);
+    expect(overview.auditChain).toMatchObject({ ok: false, brokenAtSeq: 1, reason: 'hash-mismatch' });
+  });
+});
+
+describe('UI resolvers', () => {
+  const invokeResolver = (functionKey: string, payload: Record<string, unknown>, extension: Record<string, unknown>, accountId = 'acc-dev') =>
+    resolverHandler(
+      { call: { functionKey, payload }, context: { cloudId: CLOUD_ID, extension } } as never,
+      { principal: { accountId } } as never,
+    ) as Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }>;
+
+  it('tells the issue panel who is looking and whether they may approve', async () => {
+    fakeSite.addIssue({ key: 'SHIP-12' });
+    fakeSite.canApprove = false;
+    const state = await invokeResolver('getIssueState', {}, { issue: { key: 'SHIP-12' } });
+    expect(state).toMatchObject({ ok: true, data: { canApprove: false, viewerAccountId: 'acc-dev', issue: { key: 'SHIP-12' } } });
+  });
+
+  it('takes the work item from the render context, never from the payload', async () => {
+    fakeSite.addIssue({ key: 'SHIP-12' });
+    fakeSite.addIssue({ key: 'SHIP-13' });
+    const requested = await invokeResolver('requestGate', { issueKey: 'SHIP-13', scope: 'prod-release', ttlMinutes: 30, maxUses: 1 }, { issue: { key: 'SHIP-12' } });
+    expect(requested).toMatchObject({ ok: true, data: { pending: { issueKey: 'SHIP-12', requestedBy: 'acc-dev' } } });
+
+    fakeSite.canApprove = false;
+    const pendingGateId = (requested.data?.pending as { gateId: string }).gateId;
+    expect(await invokeResolver('approveGate', { pendingGateId }, { issue: { key: 'SHIP-12' } })).toMatchObject({ ok: false, error: 'FORBIDDEN' });
+
+    fakeSite.canApprove = true;
+    const approved = await invokeResolver('approveGate', { pendingGateId, issueKey: 'SHIP-13' }, { issue: { key: 'SHIP-12' } }, 'acc-lead');
+    expect(approved).toMatchObject({ ok: true, data: { gate: { issueKey: 'SHIP-12', scope: 'prod-release' } } });
+    expect(String(approved.data?.receipt)).toMatch(/^sg1\./);
   });
 });
 
