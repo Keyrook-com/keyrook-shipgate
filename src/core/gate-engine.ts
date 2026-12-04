@@ -44,6 +44,11 @@ export interface GateRecord {
   usesConsumed: number;
   requestedBy?: string;
   revocation?: { at: number; by: string; reason: string };
+  /**
+   * Set when a closed approver's account ID was erased from the claims (see core/personal-data.ts).
+   * The signature can no longer match, so such a gate never verifies as valid.
+   */
+  erasedAt?: number;
 }
 
 export interface GateRequest {
@@ -201,7 +206,7 @@ export interface VerifyOptions {
 const MESSAGES: Record<GateVerdict, string> = {
   VALID: 'Gate is valid',
   INVALID_SIGNATURE: 'Receipt signature does not match; the gate may have been tampered with',
-  REVOKED: 'Gate was revoked by a lead',
+  REVOKED: 'Gate was revoked',
   ISSUE_MISMATCH: 'Gate was approved for a different work item',
   SCOPE_MISMATCH: 'Gate was approved for a different scope',
   EXPIRED: 'Gate has expired',
@@ -220,18 +225,23 @@ export function verifyGate(record: GateRecord, options: VerifyOptions): GateChec
     message: MESSAGES[verdict],
   });
 
-  let expected: string;
-  try {
-    expected = signClaims(record.claims, options.key);
-  } catch {
-    return result('INVALID_SIGNATURE');
+  const erased = record.erasedAt !== undefined;
+  if (!erased) {
+    let expected: string;
+    try {
+      expected = signClaims(record.claims, options.key);
+    } catch {
+      return result('INVALID_SIGNATURE');
+    }
+    if (!constantTimeEqual(expected, record.signature)) return result('INVALID_SIGNATURE');
   }
-  if (!constantTimeEqual(expected, record.signature)) return result('INVALID_SIGNATURE');
   if (record.revocation) return result('REVOKED');
   if (options.expectedIssueKey && options.expectedIssueKey !== record.claims.issueKey) return result('ISSUE_MISMATCH');
   if (options.expectedScope && options.expectedScope !== record.claims.scope) return result('SCOPE_MISMATCH');
   if (options.now >= record.claims.expiresAt) return result('EXPIRED');
   if (remainingUses <= 0) return result('EXHAUSTED');
+  // Its signature was not checked above, so an erased gate must never pass.
+  if (erased) return result('REVOKED');
   if (!constantTimeEqual(options.currentContextHash, record.claims.contextHash)) return result('DRIFT_DETECTED');
   return result('VALID');
 }

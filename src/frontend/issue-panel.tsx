@@ -42,6 +42,7 @@ import {
   LoadError,
   Loading,
   MASKED_NOTE,
+  Person,
   SCOPE_OPTIONS,
   SeverityLozenge,
   VerdictLozenge,
@@ -232,7 +233,7 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
       },
       { key: 'uses', content: `${g.usesConsumed} / ${g.maxUses}` },
       { key: 'expires', content: g.lifecycle === 'ACTIVE' ? relativeTime(g.expiresAt) : '' },
-      { key: 'approver', content: <User accountId={g.approverAccountId} /> },
+      { key: 'approver', content: <Person accountId={g.approverAccountId} /> },
       {
         key: 'action',
         content: canRevoke(g) ? (
@@ -249,7 +250,7 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
   const pendingRows = state.pending.map((p) => ({
     key: p.gateId,
     cells: [
-      { key: 'by', content: <User accountId={p.requestedBy} /> },
+      { key: 'by', content: <Person accountId={p.requestedBy} /> },
       { key: 'scope', content: scopeLabel(p.scope) },
       { key: 'terms', content: `${p.ttlMinutes} min, ${p.maxUses} use${p.maxUses === 1 ? '' : 's'}` },
       { key: 'when', content: relativeTime(p.requestedAt) },

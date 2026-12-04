@@ -12,14 +12,13 @@ app:
     name: nodejs24.x
     memoryMB: 512
     architecture: arm64
-  # TODO(before production deploy): re-enable once on Forge CLI >= 16
-  # (CLI 14.2 rejects app.rovo; it becomes mandatory for rovo:mcp/rovo:skill on 2027-01-05).
-  # rovo:
-  #   tag: shipgate
-  #   description: Secret firewall and release confidence gate for Jira and Confluence
-  #   keywords:
-  #     - secrets
-  #     - release-gate
+  # Required for apps with rovo:mcp or rovo:skill from 2027-01-05 (needs Forge CLI >= 16).
+  rovo:
+    tag: shipgate
+    description: Secret firewall and release confidence gate for Jira and Confluence
+    keywords:
+      - secrets
+      - release-gate
 
 modules:
   rovo:agent:
@@ -276,6 +275,12 @@ modules:
         - avi:confluence:updated:page
       # No ignoreSelf here: Forge supports it for Jira events only. The app never writes to pages, so there is no loop.
 
+  # Personal data reporting for stored account IDs (see src/services/privacy.ts). Runs daily, reports once per 7-day cycle.
+  scheduledTrigger:
+    - key: personal-data-report
+      function: privacy-report-fn
+      interval: day
+
   function:
     - key: resolver
       handler: index.resolver
@@ -297,6 +302,9 @@ modules:
       handler: index.onJiraIssueEvent
     - key: page-trigger-fn
       handler: index.onConfluencePageEvent
+    - key: privacy-report-fn
+      handler: index.onPersonalDataSchedule
+      timeoutSeconds: 300
 
 resources:
   - key: issue-panel
@@ -319,3 +327,4 @@ permissions:
     - read:graph:page:confluence
     - read:graph:user:atlassian
     - read:graph:pull-request:external
+    - report:personal-data

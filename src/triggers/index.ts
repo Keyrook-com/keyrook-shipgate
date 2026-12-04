@@ -4,6 +4,7 @@
  * new secret appears. `filter.ignoreSelf` in the manifest stops our own label
  * update from re-triggering a scan.
  */
+import { runPersonalDataReport } from '../services/privacy';
 import { handleIssueEvent, handlePageEvent } from '../services/shipgate';
 
 interface JiraEvent {
@@ -36,5 +37,21 @@ export async function onConfluencePageEvent(event: ConfluenceEvent): Promise<voi
     if (result.newFindings > 0) console.info(`ShipGate flagged page ${String(pageId)}: ${result.newFindings} new finding(s)`);
   } catch (error) {
     console.error(`ShipGate scan failed for page ${String(pageId)}`, error instanceof Error ? error.name : typeof error);
+  }
+}
+
+/** Daily scheduled trigger; the report itself runs at most once per 7-day cycle. Logs counts only, never account IDs. */
+export async function onPersonalDataSchedule(): Promise<void> {
+  try {
+    const r = await runPersonalDataReport();
+    if (!r.skipped) {
+      console.info(
+        `ShipGate personal data report: ${r.accounts} account(s) reported, ${r.closed} closed, ${r.recordsErased} record(s) erased, ${r.gatesRevoked} gate(s) revoked`,
+      );
+    }
+  } catch (error) {
+    // A rejected Forge helper call carries the HTTP response; log only its status (429 means retry later).
+    const status = (error as { status?: unknown })?.status;
+    console.error('ShipGate personal data report failed; it will retry on the next run', typeof status === 'number' ? `HTTP ${status}` : error instanceof Error ? error.name : typeof error);
   }
 }

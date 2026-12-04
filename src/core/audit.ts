@@ -15,7 +15,8 @@ export type AuditType =
   | 'GATE_VERIFIED'
   | 'GATE_CONSUMED'
   | 'GATE_REJECTED'
-  | 'GATE_REVOKED';
+  | 'GATE_REVOKED'
+  | 'ACCOUNT_DATA_ERASED';
 
 export type AuditDetail = Record<string, string | number | boolean | null>;
 
@@ -36,6 +37,11 @@ export interface AuditEvent extends Required<Pick<AuditInput, 'at' | 'type' | 'a
   detail: AuditDetail;
   prevHash: string;
   hash: string;
+  /**
+   * Set when a closed account's ID was erased from `actor` (see core/personal-data.ts).
+   * The stored hash is kept, so the next event still links to it, but it can no longer be recomputed.
+   */
+  erasedAt?: number;
 }
 
 export const GENESIS_HASH = '0'.repeat(64);
@@ -68,12 +74,16 @@ export function appendAudit(previous: AuditEvent | null, input: AuditInput): Aud
 }
 
 export type ChainCheck =
-  | { ok: true; length: number }
+  | { ok: true; length: number; erased?: number }
   | { ok: false; brokenAtSeq: number; reason: 'hash-mismatch' | 'broken-link' | 'sequence-gap' };
 
-/** Events must be in ascending `seq` order, starting from the first one stored. */
+/**
+ * Events must be in ascending `seq` order, starting from the first one stored.
+ * Every link is checked. An erased event's own hash cannot be recomputed, so only its links are checked.
+ */
 export function verifyAuditChain(events: readonly AuditEvent[]): ChainCheck {
   let previous: AuditEvent | null = null;
+  let erased = 0;
   for (const event of events) {
     const { hash, ...rest } = event;
     if (previous && event.seq !== previous.seq + 1) return { ok: false, brokenAtSeq: event.seq, reason: 'sequence-gap' };
@@ -81,8 +91,9 @@ export function verifyAuditChain(events: readonly AuditEvent[]): ChainCheck {
     if (!previous && event.seq === 1 && event.prevHash !== GENESIS_HASH) {
       return { ok: false, brokenAtSeq: event.seq, reason: 'broken-link' };
     }
-    if (hashEvent(rest) !== hash) return { ok: false, brokenAtSeq: event.seq, reason: 'hash-mismatch' };
+    if (event.erasedAt !== undefined) erased += 1;
+    else if (hashEvent(rest) !== hash) return { ok: false, brokenAtSeq: event.seq, reason: 'hash-mismatch' };
     previous = event;
   }
-  return { ok: true, length: events.length };
+  return erased > 0 ? { ok: true, length: events.length, erased } : { ok: true, length: events.length };
 }

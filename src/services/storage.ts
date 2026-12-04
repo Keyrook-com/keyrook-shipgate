@@ -11,6 +11,7 @@
  *   gateuse:<gateId>:<n>               marker claimed atomically per use
  *   audit:<SCOPE>:<inverted seq>       AuditEvent (newest first in key order)
  *   audit-head:<SCOPE>                 last AuditEvent of the scope
+ *   privacy:report                     PersonalDataReportState
  */
 import { kvs, WhereConditions } from '@forge/kvs';
 import { appendAudit, type AuditEvent, type AuditInput } from '../core/audit';
@@ -37,6 +38,12 @@ export interface PageScanRecord {
   findings: StoredFinding[];
 }
 
+export interface PersonalDataReportState {
+  lastReportAt: number;
+  accounts: number;
+  closed: number;
+}
+
 export const keys = {
   issueScan: (issueKey: string) => `scan:issue:${issueKey}`,
   pageScan: (pageId: string) => `scan:page:${pageId}`,
@@ -45,6 +52,7 @@ export const keys = {
   gateUse: (gateId: string, n: number) => `gateuse:${gateId}:${n}`,
   audit: (scope: string, seq: number) => `audit:${scope}:${String(MAX_SEQ - seq).padStart(10, '0')}`,
   auditHead: (scope: string) => `audit-head:${scope}`,
+  personalDataReport: 'privacy:report',
 };
 
 /** FAIL_IF_EXISTS rejections surface as ForgeKvsAPIError (HTTP 409); the exact code string is undocumented. */
@@ -108,6 +116,24 @@ export async function listByPrefix<T>(prefix: string, max = 200): Promise<Array<
   } while (cursor && out.length < max);
   return out;
 }
+
+/** Every value whose key starts with `prefix`, one KVS page at a time, for full sweeps. */
+export async function* iterateByPrefix(prefix: string): AsyncGenerator<{ key: string; value: unknown }> {
+  let cursor: string | undefined;
+  do {
+    let query = kvs.query().where('key', WhereConditions.beginsWith(prefix)).limit(100);
+    if (cursor) query = query.cursor(cursor);
+    const page = await query.getMany<unknown>();
+    for (const r of page.results) yield { key: r.key, value: r.value };
+    cursor = page.nextCursor;
+  } while (cursor);
+}
+
+/** Overwrites a record found by a sweep. Only the personal data eraser uses this. */
+export const replaceRecord = (key: string, value: unknown) => kvs.set(key, value);
+
+export const getPersonalDataReportState = () => kvs.get<PersonalDataReportState>(keys.personalDataReport);
+export const savePersonalDataReportState = (state: PersonalDataReportState) => kvs.set(keys.personalDataReport, state);
 
 export const listIssueScans = (projectKey: string, max = 200) =>
   listByPrefix<IssueScanRecord>(`scan:issue:${projectKey}-`, max).then((rows) => rows.map((r) => r.value));

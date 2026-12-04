@@ -45,7 +45,7 @@ import * as store from './storage';
 export const ALERT_LABEL = 'shipgate-secret-alert';
 export const DEMO_LABEL = 'shipgate-demo';
 const MAX_LINKED_DOCS = 5;
-const CONFLUENCE_AUDIT_SCOPE = 'CONFLUENCE';
+export const CONFLUENCE_AUDIT_SCOPE = 'CONFLUENCE';
 
 export interface Caller {
   accountId: string;

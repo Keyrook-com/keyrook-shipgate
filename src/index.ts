@@ -2,7 +2,7 @@
  * Forge function entry points (referenced from manifest.yml as `index.<name>`).
  */
 export { handler as resolver } from './resolvers';
-export { onJiraIssueEvent, onConfluencePageEvent } from './triggers';
+export { onJiraIssueEvent, onConfluencePageEvent, onPersonalDataSchedule } from './triggers';
 export {
   evaluateReleaseReadiness,
   scanIssueAndDocs,

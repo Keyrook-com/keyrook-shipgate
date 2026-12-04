@@ -29,7 +29,6 @@ import ForgeReconciler, {
   Tabs,
   Text,
   Tooltip,
-  User,
   xcss,
 } from '@forge/react';
 import type { AuditEvent } from '../core/audit';
@@ -40,6 +39,7 @@ import {
   LoadError,
   Loading,
   MASKED_NOTE,
+  Person,
   SeverityLozenge,
   call,
   flag,
@@ -70,9 +70,8 @@ const AUDIT_LABEL: Record<AuditEvent['type'], string> = {
   GATE_CONSUMED: 'Gate used',
   GATE_REJECTED: 'Gate check failed',
   GATE_REVOKED: 'Gate revoked',
+  ACCOUNT_DATA_ERASED: 'Closed account erased',
 };
-
-const AUTOMATED_ACTORS = new Set(['app', 'trigger', 'system']);
 
 function IssueLink({ issueKey }: { issueKey: string }) {
   return <Link href={`/browse/${issueKey}`}>{issueKey}</Link>;
@@ -105,6 +104,8 @@ function auditDetail(event: AuditEvent): string {
       return typeof d.remainingUses === 'number' ? `${d.remainingUses} use${d.remainingUses === 1 ? '' : 's'} left` : '';
     case 'GATE_REVOKED':
       return typeof d.reason === 'string' ? d.reason : '';
+    case 'ACCOUNT_DATA_ERASED':
+      return typeof d.records === 'number' ? `${d.records} record${d.records === 1 ? '' : 's'} updated` : '';
     case 'SECRET_DETECTED':
       return typeof d.count === 'number'
         ? `${d.count} new${typeof d.highestSeverity === 'string' ? `, highest ${d.highestSeverity.toLowerCase()}` : ''}`
@@ -307,7 +308,7 @@ function ProjectPage() {
                   { key: 'state', content: <GateLozenge lifecycle={g.lifecycle} /> },
                   { key: 'uses', content: `${g.usesConsumed} / ${g.maxUses}` },
                   { key: 'issued', content: relativeTime(g.issuedAt) },
-                  { key: 'approver', content: <User accountId={g.approverAccountId} /> },
+                  { key: 'approver', content: <Person accountId={g.approverAccountId} /> },
                 ],
               }))}
               rowsPerPage={10}
@@ -323,6 +324,9 @@ function ProjectPage() {
                 <SectionMessage appearance="success" title="Audit chain verified">
                   <Text>
                     {`The latest ${data.audit.length} events link to each other by SHA-256 hash, so none was edited or removed.`}
+                    {data.auditChain.erased
+                      ? ` ${data.auditChain.erased} of them name a closed Atlassian account that was erased; their links still verify.`
+                      : ''}
                   </Text>
                 </SectionMessage>
               ) : (
@@ -349,7 +353,7 @@ function ProjectPage() {
                     { key: 'type', content: AUDIT_LABEL[e.type] ?? e.type },
                     {
                       key: 'actor',
-                      content: AUTOMATED_ACTORS.has(e.actor) ? <Text>ShipGate automation</Text> : <User accountId={e.actor} />,
+                      content: <Person accountId={e.actor} />,
                     },
                     { key: 'issue', content: e.issueKey ? <IssueLink issueKey={e.issueKey} /> : <Text>—</Text> },
                     { key: 'detail', content: auditDetail(e) },

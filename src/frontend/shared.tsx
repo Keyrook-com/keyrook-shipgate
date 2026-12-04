@@ -1,14 +1,15 @@
 /**
  * Helpers shared by the three UI Kit surfaces (Jira issue panel, Jira project
- * page, Confluence byline). Only types are imported from the backend, so no
- * server code ends up in the frontend bundle.
+ * page, Confluence byline). Only types and pure constants are imported from
+ * the backend, so no server code ends up in the frontend bundle.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, showFlag } from '@forge/bridge';
-import { Lozenge, SectionMessage, Spinner, Stack, Text } from '@forge/react';
+import { Lozenge, SectionMessage, Spinner, Stack, Text, User } from '@forge/react';
 import type { Verdict } from '../core/context-engine';
 import type { Severity } from '../core/detectors';
 import type { StoredFinding } from '../core/findings';
+import { AUTOMATED_ACTORS, ERASED_ACCOUNT } from '../core/personal-data';
 import type { GateLifecycle } from '../core/project-summary';
 import type { LocationKind } from '../core/secret-scanner';
 
@@ -183,3 +184,11 @@ export function LoadError({ message }: { message: string }) {
 }
 
 export const MASKED_NOTE = 'Values are masked. ShipGate stores only keyed fingerprints and never shows or keeps a raw secret.';
+
+/** An account ID as stored by ShipGate: a person, the app itself, or an erased closed account. */
+export function Person({ accountId }: { accountId: string | undefined }) {
+  if (!accountId) return <Text>—</Text>;
+  if (accountId === ERASED_ACCOUNT) return <Text color="color.text.subtle">Closed account</Text>;
+  if (AUTOMATED_ACTORS.has(accountId)) return <Text>ShipGate automation</Text>;
+  return <User accountId={accountId} />;
+}
