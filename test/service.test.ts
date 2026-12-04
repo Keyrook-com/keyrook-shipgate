@@ -177,6 +177,20 @@ describe('organisational context', () => {
     expect(result.assessment.reasons.some((reason) => reason.includes('Teamwork Graph'))).toBe(true);
   });
 
+  it('retries once when a demo site transiently denies the Teamwork Graph query', async () => {
+    fakeSite.addIssue({ key: 'SHIP-7' });
+    fakeSite.twg.pullRequests = 1;
+    fakeSite.twg.deniedCalls = 1;
+    const recovered = await evaluate('SHIP-7', LEAD, T0);
+    expect(recovered.assessment.twgStatus).toBe('ok');
+    expect(recovered.pullRequests).toHaveLength(1);
+
+    fakeSite.twg.deniedCalls = 2;
+    const fallback = await evaluate('SHIP-7', LEAD, T0 + 1);
+    expect(fallback.assessment.twgStatus).toBe('error');
+    expect(fakeSite.calls.filter((c) => c.product === 'twg')).toHaveLength(4);
+  });
+
   it('counts secrets leaked in linked Confluence pages', async () => {
     fakeSite.addIssue({ key: 'SHIP-5' });
     const password = r(20);

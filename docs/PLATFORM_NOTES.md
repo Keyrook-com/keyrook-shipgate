@@ -85,6 +85,78 @@ Phase 1–2 code. Re-check anything marked Preview before the submission.
 ## Open questions to settle live (Phase 4)
 
 1. Can the free Codegeist dev site use Rovo, `rovo:mcp` external access and TWG curated queries?
+   Rovo: yes. MCP: the switch exists but is off (see below). TWG: no, every query is denied (see below).
 2. Does a TWG curated query return data on a brand-new site (where the graph may be sparse)? The REST fallback must cover the case where it does not.
+   Not testable yet: the demo site denies every query, so only the REST fallback has run live.
 3. The Devpost rule pages (codegeist2026.devpost.com) return 403 to automated fetches. The exact bonus-prize criteria must be confirmed in a browser or through the Devpost MCP bridge.
 4. The UI Kit bundles are only built by `forge deploy`/`forge build`, which upload to Atlassian, so the three frontends are typechecked but not yet bundled. Check the first deploy's bundler output and render each surface once.
+   Done: the bundler needs `outDir` (not `noEmit`) in tsconfig.json, and all three surfaces render.
+
+## Phase 4 live results (development environment, 2026-12-04)
+
+Site `one-atlas-hmrg.atlassian.net` (a Forge demo site), installed in Jira and Confluence from the development environment.
+
+| Surface or flow | Result |
+|---|---|
+| `jira:projectPage` | Renders. Create demo work item, scan, stat cards, donut chart and all four tabs work. |
+| `jira:issuePanel` | Renders under "View app actions" → ShipGate. Shows masked findings only. |
+| Demo seed → scan → label | 3 findings (2 critical, 1 high), score 5/100 "Blocked: leaked secrets", label `shipgate-secret-alert` applied. |
+| Mark rotated ×3 | Score 75/100 "Needs sign-off". |
+| Approve gate | "Gate approved" modal shows the gate id and the `sg1.` receipt once; score 85/100 "Ship ready". |
+| Revoke gate with reason | Gate state `revoked`, flag "Gate revoked", score drops back to "Needs sign-off". |
+| Audit trail | "Audit chain verified" over 6 events (detected, 3× rotated, approved, revoked with the reason). |
+| `confluence:contentBylineItem` | "ShipGate (Development)" byline opens the popup; a clean page shows "No exposed secrets". |
+| `rovo:agent` | "ShipGate Guardian" is listed in the Rovo agent picker with its description and conversation starters. Asked "Is PLAT-33510 safe to ship right now?", it called `evaluate-release-readiness` and answered with the verdict, the score, the revoked gate and next steps. |
+| `rovo:mcp` | Off by default. The switch is Admin → (site) Connected apps → keyrook-shipgate → Details → **Tools: "Expose tools to MCP-compatible apps" → Enable tools** (a confirm dialog follows). It is not on the org-level "Atlassian MCP server" page. Turned on for the dev installation on 2026-12-04 with the site owner's approval; it stays "Enabled" after a reload. The switch is **per installation**: Jira and Confluence each have one, and external calls only worked once the Confluence one was on too. Claude Code then connects and lists all 7 tools. See "rovo:mcp from an external client" below. |
+| Teamwork Graph | **Every query denied.** See the next section. |
+
+### Teamwork Graph on the demo site
+
+- Every curated query (`confluencePageOwners`, `jiraWorkItemLinkedExternalPullRequests`) returns HTTP 200 with the errors
+  `User is not permitted to query this organization` and a `NullValueInNonNullableField` on `/graphStore/cypherQueryV2`.
+  One automatic retry (added for the intermittent case) does not help: it fails the same way every time.
+- It is **not** a missing admin grant: Admin → Connected apps → keyrook-shipgate → Authorization lists all four TWG scopes
+  (users, pages, pull requests, work items) as granted. The calling user is an org admin.
+- The same symptom on Forge demo sites is reported in Atlassian Community thread 103690, with no fix posted.
+- ShipGate degrades as designed: the panel says "Teamwork Graph was unavailable; using Jira and Confluence REST data",
+  the score still works, and the Forge log has one `ShipGate TWG unavailable` warning per failed query (no data, no secrets).
+- To do before submission: test on a non-demo site (or ask on the community thread), and keep the fallback note visible in the demo video.
+
+### rovo:mcp from an external client
+
+- Discovery works as the MCP spec says: an unauthenticated `POST` returns 401 with
+  `resource_metadata="https://mcp.atlassian.com/.well-known/oauth-protected-resource/forge/<appId>"`, which names the
+  authorization server `https://auth.atlassian.com/<issuer-path>` (DCR at `<issuer>/dcr/register`, PKCE S256, public clients).
+- **Claude Code works** (the client the Forge hello-world tutorial uses):
+  `claude mcp add --transport http shipgate-dev https://mcp.atlassian.com/forge/<appId>`, then `/mcp` → Authenticate → consent.
+- A hand-written OAuth client (DCR + PKCE + `resource` + localhost callback) reaches the consent screen, but after Accept
+  `POST /authorize/resume` redirects to `invalid_request: Incorrect request parameters`. Dropping `prompt`, adding the
+  `refresh_token` grant and requesting only app-declared scopes did not change it. The docs list no required parameters, so
+  the demo and the README should tell users to connect with a supported client (Claude Code, etc.), not a custom one.
+- **Tool names carry the environment**: `evaluate-release-readiness_development`, … (production presumably has no suffix; check
+  after the production deploy). SKILL.md and README examples must not hard-code the suffix.
+- Read-only calls work: `evaluate-release-readiness` and `review-project-release-hygiene` return the same JSON as the Rovo actions.
+
+### Storage is per installation (blocking bug found over MCP)
+
+- Over MCP, PLAT-33510 showed 3 **open** secrets, no gates, and `verify-release-gate` returned NOT_FOUND for a gate approved and
+  revoked minutes earlier in the Jira panel. A sequential hygiene call then saw only what the MCP calls themselves had written.
+  So every MCP call shares one storage, and it is **not** the Jira installation's storage. The calls run in the Confluence
+  installation (external calls only worked after its tool switch was turned on).
+- Docs: storage overview "Automatically scope data per installation"; rovo:mcp "App-based tools can access only the data in the
+  workspace where the app is installed". Our manifest has no `app.compatibility`, so Jira and Confluence are two installations
+  (different installation ids) with two KVS stores and two HMAC keys.
+- Effect: a gate approved in Jira cannot be verified or consumed by an external agent, and audit trails split by product.
+- **Fixed (2026-12-04, app version 2.3.0)**: the manifest declares a multi-product app,
+  `app.compatibility: { jira: { required: true }, confluence: { required: false } }`. Docs: "The installation ID of your app is
+  shared across both the required and optional Atlassian apps"; cross-app storage calls need `@forge/api` ≥ 5.1.1 (we have 8.5.1).
+  CLI 14.2 already validates `app.compatibility` (its only rule: `*:fullPage` must match the required product), so no CLI upgrade was needed.
+- Migration steps that worked (dev): docs require "The app must not have any existing installations in non-required Atlassian apps",
+  so `forge uninstall -i <confluence installation id>` first (its storage held only test data), then `forge lint`,
+  `forge deploy -e development`, `forge install -s <site> -p Confluence -e development --non-interactive --confirm-scopes`.
+  `forge install list` then shows **one** installation, "Jira (required)" + "Confluence". The Jira installation and its storage were kept.
+- Verified live after the fix: over MCP, `verify-release-gate` returns the Jira-approved gate as `REVOKED` with the reason typed
+  in the Jira panel, and the hygiene tool returns the full Jira audit trail. The Confluence byline still renders and scans.
+  The MCP tool switch kept working without a new admin toggle.
+- For the Marketplace listing: multi-product apps "can only be listed on Marketplace as paid apps; free listings are not supported",
+  and adding an optional product with new scopes for it is a major version. Plan the production deploy and listing around this.

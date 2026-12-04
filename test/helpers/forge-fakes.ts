@@ -56,7 +56,7 @@ class FakeSite {
   remoteLinks = new Map<string, unknown[]>();
   pages = new Map<string, FakePage>();
   canApprove = true;
-  twg = { fail: false, owners: {} as Record<string, string[]>, pullRequests: 0 };
+  twg = { fail: false, owners: {} as Record<string, string[]>, pullRequests: 0, deniedCalls: 0 };
   calls: RecordedCall[] = [];
   private nextId = 10_000;
 
@@ -66,7 +66,7 @@ class FakeSite {
     this.remoteLinks.clear();
     this.pages.clear();
     this.canApprove = true;
-    this.twg = { fail: false, owners: {}, pullRequests: 0 };
+    this.twg = { fail: false, owners: {}, pullRequests: 0, deniedCalls: 0 };
     this.calls = [];
     this.nextId = 10_000;
   }
@@ -191,6 +191,17 @@ class FakeSite {
   private teamworkGraph(principal: Principal, _query: string, variables: Record<string, string>, operationName: string) {
     this.calls.push({ principal, product: 'twg', method: 'POST', path: operationName });
     if (this.twg.fail) return response(503);
+    if (this.twg.deniedCalls > 0) {
+      // Seen on Forge demo sites: HTTP 200, no data, and a transient organisation permission error.
+      this.twg.deniedCalls -= 1;
+      return response(200, {
+        data: null,
+        errors: [
+          { message: 'User is not permitted to query this organization', extensions: { classification: 'ValidationError' } },
+          { message: "The field at path '/graphStore/cypherQueryV2' was declared as a non null type", extensions: { classification: 'NullValueInNonNullableField' } },
+        ],
+      });
+    }
     if (operationName === 'shipgate_pageOwners') {
       const pageId = /page\/(\d+)$/.exec(variables.id ?? '')?.[1] ?? '';
       const owners = this.twg.owners[pageId] ?? [];

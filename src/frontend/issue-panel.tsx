@@ -152,7 +152,6 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
   return (
     <Stack space="space.150">
       <DynamicTable
-        caption="Secrets found in this work item and its linked Confluence pages"
         head={{
           cells: [
             { key: 'severity', content: 'Severity' },

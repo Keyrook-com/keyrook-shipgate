@@ -186,6 +186,26 @@ const TWG_LINKED_PRS = `query shipgate_linkedPullRequests($id: ID!) {
   }
 }`;
 
+/** Diagnostic only: an operation name plus HTTP status or GraphQL error codes, never data. */
+function logTwgFailure(operation: string, detail: string) {
+  console.warn('ShipGate TWG unavailable', operation, detail.slice(0, 160));
+}
+
+const TRANSIENT_TWG_DENIAL = /not permitted to query this organization/i;
+
+/**
+ * Runs a curated query and parses one connection field. Forge demo sites
+ * intermittently answer "User is not permitted to query this organization"
+ * for reads that succeed a moment later, so that one error gets one retry.
+ */
+async function queryTwg(query: string, variables: Record<string, unknown>, operationName: string, field: string) {
+  let parsed = parseTwgConnection(await atl.teamworkGraph(query, variables, operationName), field);
+  if (!parsed.ok && parsed.codes.some((code) => TRANSIENT_TWG_DENIAL.test(code))) {
+    parsed = parseTwgConnection(await atl.teamworkGraph(query, variables, operationName), field);
+  }
+  return parsed;
+}
+
 async function teamworkGraphSignals(issue: atl.JiraIssue, docs: readonly LinkedDoc[], caller: Caller): Promise<{ signals: ContextSignals; status: TwgStatus }> {
   if (caller.principal !== 'user' || !caller.cloudId) return { signals: EMPTY_SIGNALS, status: 'unavailable' };
   const cloudId = caller.cloudId;
@@ -197,10 +217,10 @@ async function teamworkGraphSignals(issue: atl.JiraIssue, docs: readonly LinkedD
   await Promise.all(
     docs.map(async (doc) => {
       try {
-        const body = await atl.teamworkGraph(TWG_PAGE_OWNERS, { id: confluencePageAri(cloudId, doc.pageId) }, 'shipgate_pageOwners');
-        const parsed = parseTwgConnection(body, 'confluencePageOwners');
+        const parsed = await queryTwg(TWG_PAGE_OWNERS, { id: confluencePageAri(cloudId, doc.pageId) }, 'shipgate_pageOwners', 'confluencePageOwners');
         if (!parsed.ok) {
           failed += 1;
+          logTwgFailure('pageOwners', `${parsed.reason} ${parsed.codes.join(',')}`);
           return;
         }
         answered += 1;
@@ -208,25 +228,27 @@ async function teamworkGraphSignals(issue: atl.JiraIssue, docs: readonly LinkedD
         found += owners.length;
         // Only claim Teamwork Graph as a source when it actually contributed something.
         if (owners.length > 0) linkedDocs.push({ ...doc, owners, source: 'twg' });
-      } catch {
+      } catch (error) {
         failed += 1;
+        logTwgFailure('pageOwners', error instanceof atl.AtlassianError ? `HTTP ${error.status}` : error instanceof Error ? error.name : 'unknown');
       }
     }),
   );
 
   const pullRequests: PullRequestRef[] = [];
   try {
-    const body = await atl.teamworkGraph(TWG_LINKED_PRS, { id: jiraIssueAri(cloudId, issue.id) }, 'shipgate_linkedPullRequests');
-    const parsed = parseTwgConnection(body, 'jiraWorkItemLinkedExternalPullRequests');
+    const parsed = await queryTwg(TWG_LINKED_PRS, { id: jiraIssueAri(cloudId, issue.id) }, 'shipgate_linkedPullRequests', 'jiraWorkItemLinkedExternalPullRequests');
     if (parsed.ok) {
       answered += 1;
       parsed.nodes.forEach((_node, index) => pullRequests.push({ id: `twg-pr-${index + 1}`, status: 'UNKNOWN', source: 'twg' }));
       found += pullRequests.length;
     } else {
       failed += 1;
+      logTwgFailure('linkedPullRequests', `${parsed.reason} ${parsed.codes.join(',')}`);
     }
-  } catch {
+  } catch (error) {
     failed += 1;
+    logTwgFailure('linkedPullRequests', error instanceof atl.AtlassianError ? `HTTP ${error.status}` : error instanceof Error ? error.name : 'unknown');
   }
 
   const status: TwgStatus = answered === 0 ? (failed > 0 ? 'error' : 'unavailable') : found === 0 ? 'empty' : 'ok';

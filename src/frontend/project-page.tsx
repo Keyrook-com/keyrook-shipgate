@@ -151,10 +151,7 @@ function ProjectPage() {
   return (
     <Stack space="space.300">
       <Inline spread="space-between" alignBlock="center" shouldWrap>
-        <Stack space="space.050">
-          <Heading size="xlarge">ShipGate</Heading>
-          <Text color="color.text.subtle">Secret hygiene and release gates for {summary.projectKey}</Text>
-        </Stack>
+        <Text color="color.text.subtle">Secret hygiene and release gates for {summary.projectKey}</Text>
         <ButtonGroup label="Project actions">
           <Button appearance="subtle" iconBefore="add" isDisabled={busy !== null} onClick={() => setConfirmSeed(true)}>
             Create demo work item
