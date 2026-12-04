@@ -12,6 +12,9 @@ Phase 1–2 code. Re-check anything marked Preview before the submission.
 | `@forge/cli` installed | 14.2.0 (npm picked the newest that runs on Node 22.22.2) |
 | `rovo:mcp` minimum CLI | 13.3.0 |
 | `app.rovo` in `forge lint` | **Rejected by CLI 14.2.0** (`app should NOT have additional property 'rovo'`), so CLI 16 is needed |
+| CLI 16 setup (2026-12-04) | `brew upgrade node@22` is not usable here: macOS 14 is a Homebrew Tier 3 configuration with no bottles, so it would build Node, cmake and two Pythons from source. Instead, the official `node-v22.23.5-darwin-arm64.tar.xz` (SHA-256 checked against nodejs.org's SHASUMS256.txt) lives in `~/.local/node-v22.23.5`, with CLI 16.0.0 installed into it. Run Forge with `export PATH="$HOME/.local/node-v22.23.5/bin:$PATH"`. Homebrew Node 22.22.2 still runs the tests. |
+| CLI 16 login | CLI 16 does not reuse CLI 14.2's stored login, and even `forge lint` needs one. Run `forge login` again under the new PATH. |
+| CLI 16 result | `app.rovo` restored; `forge lint` clean; version 2.4.0 deployed to development and accepted by the server; MCP still connected. CLI 14.2 was then removed from Homebrew's global modules, so always use the PATH above (`npx forge` no longer finds a CLI). |
 | Runtime | `nodejs24.x` (recommended), `nodejs22.x`, `nodejs20.x` |
 | `@forge/react` | 12.6.0, depends on `react ^18.2.0` (not React 19). It pulls ~1.3 GB of `@atlaskit/*`; installed for Phase 3 on 2026-12-04 together with `@forge/bridge` 7.4 |
 
@@ -160,3 +163,29 @@ Site `one-atlas-hmrg.atlassian.net` (a Forge demo site), installed in Jira and C
   The MCP tool switch kept working without a new admin toggle.
 - For the Marketplace listing: multi-product apps "can only be listed on Marketplace as paid apps; free listings are not supported",
   and adding an optional product with new scopes for it is a major version. Plan the production deploy and listing around this.
+
+## Personal data reporting (added 2026-12-04, app version 3.0.0)
+
+- Atlassian's Forge user privacy guide asks apps that store personal data, including account IDs, to report them to
+  `POST /app/report-accounts/` with the scope `report:personal-data`. The default cycle is 7 days, a request holds at most 90 accounts,
+  and `updatedAt` is when the data was retrieved, in RFC 3339 format. A `closed` status means the app must erase the data; `updated` means
+  a cached copy is stale. A 429 carries `Retry-After`.
+- `@forge/api` 8.5.1 ships `privacy.reportPersonalData(accounts)`. It splits the list into batches of 90, treats 204 as no updates,
+  and rejects with the HTTP response on any other status. It does not expose the `Cycle-Period` response header, so ShipGate uses
+  the 7-day default.
+- Implementation: a `scheduledTrigger` with `interval: day` calls `index.onPersonalDataSchedule` (`timeoutSeconds: 300`). A KVS
+  record `privacy:report` keeps it to one report per 7 days, which also absorbs duplicate trigger invocations. A failed report saves
+  no state, so the next day retries. The scheduled-trigger docs say the first run comes "about 5 minutes after app deployment".
+- **Verified live (dev, 2026-12-04).** With `interval: day`, the function had no invocations 35 minutes after deploy and upgrade.
+  The developer console's invocation metrics listed other functions but not `privacy-report-fn`, so the first daily run can come
+  later than 5 minutes. With `interval: fiveMinute` (temporary, version 3.1.0), the first run came about 7 minutes after deploy.
+  It logged `1 account(s) reported, 0 closed, 0 record(s) erased, 0 gate(s) revoked`, so the real `report-accounts` call worked with
+  the new scope. The trigger was then redeployed with `interval: day`; the saved state holds the next report for 7 days.
+- The run sweeps every record that can hold an account ID. When Atlassian reports an account as closed, the run replaces that ID with
+  `erased-account`. Erased audit events get `erasedAt`: `verifyAuditChain` still checks their links but skips recomputing their hash.
+  An erased gate gets `erasedAt` and is revoked if still in force. `verifyGate` skips the signature check for erased gates, and they can
+  never return `VALID`. Each affected audit scope gets an `ACCOUNT_DATA_ERASED` event that records counts only.
+- Adding the scope is a major version change. `forge lint` reports it as the approval `MAJOR_VERSION_RULE`, and
+  `forge deploy --approve MAJOR_VERSION_RULE` deployed development 3.0.0. `forge install --upgrade -e development --site <site>
+  --product jira --non-interactive` upgraded the single Jira + Confluence installation. Production must be redeployed before the
+  installation link is shared.

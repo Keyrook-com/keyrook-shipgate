@@ -10,7 +10,7 @@ https://mcp.atlassian.com/forge/<APP_ID>
 
 ## 1. Allow external access (site admin, once)
 
-External MCP access is off by default. In **Atlassian Administration → Apps → Sites → (your site) → Connected apps → Keyrook ShipGate → Tools**, turn on the ShipGate tools.
+External MCP access is off by default. In **Atlassian Administration → (your site) → Connected apps → keyrook-shipgate → Details → Tools**, click **Enable tools**. If the app is listed under both Jira and Confluence, enable it on each.
 
 ## 2. Add the server to your agent
 
@@ -22,7 +22,9 @@ claude mcp add --transport http shipgate https://mcp.atlassian.com/forge/<APP_ID
 
 Then run `/mcp` inside Claude Code and finish the OAuth consent. You pick the site and approve the scopes there.
 
-**Cursor / Kiro / other MCP clients**: add a remote (streamable HTTP) MCP server with the same URL, then complete the OAuth flow.
+**Cursor / Kiro / other MCP clients** (not tested yet): add a remote (streamable HTTP) MCP server with the same URL, then complete the OAuth flow.
+
+Tool names can carry an environment suffix, for example `evaluate-release-readiness_development` for a development install. Match tools by their base name.
 
 ## 3. Install this skill
 
