@@ -1,10 +1,10 @@
 # Keyrook ShipGate privacy policy
 
-_Last updated: December 4, 2026_
+_Last updated: December 5, 2026_
 
-This policy explains what data the Keyrook ShipGate app ("ShipGate", "the app") processes and stores when it is installed on an Atlassian Cloud site. It is provided by Keyrook ("we", "us").
+This policy explains what data the Keyrook ShipGate app ("ShipGate", "the app") processes and stores when it is installed on an Atlassian Cloud site. It is provided by Keyrook (BRICK IT ALL LLC) ("Keyrook", "we", "us").
 
-Contact: **TODO(owner): support email or URL**
+Contact: [hello@keyrook.com](mailto:hello@keyrook.com) or <https://keyrook.com/contact/>
 
 ## In short
 
@@ -83,4 +83,4 @@ We will update the date at the top when this policy changes. Material changes wi
 
 ## Contact
 
-**TODO(owner): support email or URL**
+Email [hello@keyrook.com](mailto:hello@keyrook.com), or visit <https://keyrook.com/contact/>.

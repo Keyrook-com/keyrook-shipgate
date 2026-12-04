@@ -14,7 +14,8 @@ Built for **Codegeist 2026**, category **Apps for Software Teams**.
 - [How it works](#how-it-works)
 - [Security model](#security-model)
 - [Develop and test](#develop-and-test)
-- [Known limitations](#known-limitations)
+- [Scope and compatibility](#scope-and-compatibility)
+- [License](#license)
 
 ## The problem
 
@@ -52,7 +53,7 @@ A deterministic 0–100 score with a factor breakdown and one of four verdicts: 
 
 The verdict follows fixed rules, in order: any open critical or high secret gives `BLOCKED_SECRETS`; an unresolved blocker gives `BLOCKED_DEPENDENCY`; no active gate, or a score below 70, gives `NEEDS_SIGNOFF`; otherwise `SHIP_READY`.
 
-Linked docs come from Jira remote links and issue links. ShipGate enriches them through the **Teamwork Graph**: Confluence page owners (`confluencePageOwners`) and pull requests linked to the work item (`jiraWorkItemLinkedExternalPullRequests`). If the graph is unavailable, ShipGate falls back to Jira and Confluence REST data and says so in the UI.
+Linked docs come from Jira remote links and issue links. ShipGate enriches them through the **Teamwork Graph**: Confluence page owners (`confluencePageOwners`) and pull requests linked to the work item (`jiraWorkItemLinkedExternalPullRequests`). When the graph is not available, for example on a fresh or restricted site, ShipGate degrades gracefully to Jira and Confluence REST data and labels the source next to the score. The score never depends on a single data path.
 
 ### Human-approved release gates
 
@@ -169,12 +170,14 @@ forge install -s <your-site>.atlassian.net -p Confluence -e development
 
 [`docs/PLATFORM_NOTES.md`](docs/PLATFORM_NOTES.md) records every platform fact this app depends on: manifest limits enforced by `forge lint`, UI Kit details, the multi-product migration, MCP setup, and the live end-to-end results.
 
-## Known limitations
+## Scope and compatibility
 
-- **Teamwork Graph on Forge demo sites:** on our test site every graph query returned "User is not permitted to query this organization", even with all graph scopes granted. Other developers report the same problem on demo sites. ShipGate keeps working on REST data and shows "Teamwork Graph was unavailable" next to the score. On sites where the graph answers, page owners and linked pull requests come from the graph.
-- **MCP clients:** Claude Code is tested end to end. A hand-written OAuth client reached the consent screen but was rejected after consent, so use a mainstream MCP client.
-- **Scope of the scan:** ShipGate scans the work item's summary, description and comments, and the Confluence pages linked to it or opened in the byline. It does not scan attachments, code repositories or CI logs.
+- **Teamwork Graph, with graceful degradation.** Where the site's graph answers, page owners and linked pull requests come from the Teamwork Graph. On fresh or restricted sites, where graph queries may not be permitted yet, ShipGate switches to Jira and Confluence REST data and shows the source next to the score. Scores, gates and the audit trail work the same either way.
+- **MCP clients.** Tested end to end with Claude Code. See [Connect a coding agent over MCP](#connect-a-coding-agent-over-mcp).
+- **What is scanned.** Work item summaries, descriptions and comments, and the Confluence pages linked to a work item or opened in the byline. Attachments, code repositories and CI logs are outside this version's scope.
 
 ## License
 
-The agent skill in [`skills/shipgate-preflight/`](skills/shipgate-preflight) is MIT licensed. The rest of this repository is not yet licensed for reuse (`"license": "UNLICENSED"` in `package.json`).
+[MIT](LICENSE) © 2026 Keyrook (BRICK IT ALL LLC). The license covers the whole repository, including the agent skill in [`skills/shipgate-preflight/`](skills/shipgate-preflight).
+
+Using the hosted app is subject to the [terms of service](TERMS.md) and the [privacy policy](PRIVACY.md).

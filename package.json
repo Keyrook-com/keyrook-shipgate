@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Context-aware secret firewall and release confidence gate for Jira, Confluence, Rovo, and AI coding agents (Atlassian Forge).",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": {
     "node": ">=22"
   },

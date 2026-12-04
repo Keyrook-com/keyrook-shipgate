@@ -12,7 +12,7 @@ Judging runs from January 5 to February 3, 2027. Winners are announced around Fe
 |---|---|
 | A Forge app that integrates with at least one Atlassian product or capability | Done: Jira, Confluence, Rovo, Teamwork Graph, Atlassian MCP |
 | Pick one category | **Apps for Software Teams** |
-| Installable in a judge's environment **via an installation link** | To do: production deploy, then turn on sharing (step 3 below) |
+| Installable in a judge's environment **via an installation link** | Production 3.0.0 is deployed. To do: turn on sharing and copy the link (step 3.2) |
 | Works as shown in the video and text | Verified on the development site (see `docs/PLATFORM_NOTES.md`, "Phase 4 live results") |
 | Demo video, under 5 minutes, **public on YouTube**, no third-party trademarks or copyrighted music without permission | To do |
 | Text description of features and functionality | Draft in section 4 |
@@ -22,13 +22,13 @@ Judging runs from January 5 to February 3, 2027. Winners are announced around Fe
 | All materials in English | README, this guide and the drafts are in English |
 | Original work, newly created in the submission period | Repository started 2026-12-04 |
 
-A public code repository is **not** required by the rules. One submission can win at most **one Grand Prize and one Bonus Prize**.
+A public code repository is **not** required by the rules. ShipGate's is public anyway: https://github.com/Keyrook-com/keyrook-shipgate (MIT). One submission can win at most **one Grand Prize and one Bonus Prize**.
 
 ## 2. Stage-two judging criteria, equally weighted
 
 | Criterion | Where ShipGate earns it |
 |---|---|
-| Technological implementation: genuine, non-trivial, not a single hard-coded path | 32 detectors, deterministic scoring, HMAC-signed gates with drift detection, hash-chained audit, 142 tests, live triggers on any work item or page |
+| Technological implementation: genuine, non-trivial, not a single hard-coded path | 32 detectors, deterministic scoring, HMAC-signed gates with drift detection, hash-chained audit, 156 tests, live triggers on any work item or page |
 | Design: complete, coherent product | Same verdict and language across the issue panel, project page, Confluence byline, Rovo agent and MCP tools |
 | Potential impact: real problem for a real audience | Secrets in Jira and Confluence become AI-readable context, and AI agents can now merge and deploy. ShipGate puts a human-approved gate in that path. |
 | Innovation | A release gate that is bound to the organisational context and verified by agents over MCP, plus an open-source skill that makes any coding agent ask before it ships |
@@ -39,7 +39,7 @@ A public code repository is **not** required by the rules. One submission can wi
 Steps marked **🔒 approval** are irreversible or public. They need an explicit go-ahead from the project owner before anyone runs them.
 
 1. **🔒 approval: Register on Devpost.** The hackathon page still shows **Join hackathon** for this account, so registration seems to be missing. Join on the website, or through the Devpost MCP `register_for_hackathon` tool once approved.
-2. **Production readiness (local): done on 2026-12-04.** Node 22.23.5 and CLI 16 are installed under `~/.local/node-v22.23.5` (see PLATFORM_NOTES), `app.rovo` is restored, lint is clean, and version 2.4.0 is deployed to development. The original sub-steps are kept for reference:
+2. **Production readiness (local): done on 2026-12-04.** Node 22.23.5 and CLI 16 are installed under `~/.local/node-v22.23.5` (see PLATFORM_NOTES), `app.rovo` is restored, lint is clean, and the app is deployed to development. The original sub-steps are kept for reference:
    1. `brew upgrade node@22`, so the version is at least 22.23.4, then `npm install -g @forge/cli@latest` (CLI 16). The upgrade needs disk space, so check free space first.
    2. Restore the commented `app.rovo` block in `manifest.yml`. The CLI 14.2 currently installed rejects it. `app.rovo` becomes mandatory for `rovo:mcp` and `rovo:skill` apps on **January 5, 2027**, the first day of judging.
    3. Run `forge lint` and `npm run check`.
@@ -47,13 +47,20 @@ Steps marked **🔒 approval** are irreversible or public. They need an explicit
    1. `forge deploy -e production`. **Done on 2026-12-04**: first 2.0.0, then **3.0.0** with personal data reporting (`report:personal-data`, `--approve MAJOR_VERSION_RULE`). Lint is clean, 156 tests pass, and `forge eligibility` says 3.0.0 qualifies for Runs on Atlassian. There is no production installation yet, so nobody had to approve an upgrade. Add any further scopes **before** sharing the link: a scope added after judges install makes every site approve an upgrade.
    2. In the developer console, under the app's **Distribution**, select **Edit** and choose **Sharing with anyone** (judges use their own sites). Copy the **installation link**.
       The form shows the app owner and asks for: Company/Department, Customer support contact (an email or URL), Privacy policy, Terms of service, and the required **"Does your app store personal data?"**. The console's rule for that question: select "Yes" if you store personal data associated with user references, such as an accountId, or cache data for longer than 24 hours. ShipGate keeps approver, revoker and audit-actor account IDs in Forge storage with no time limit, so the honest answer is **Yes**. It reports them through Atlassian's personal data reporting API and erases closed accounts (see PRIVACY.md). The owner makes this declaration.
-      The install page shows these details to whoever installs the app.
+      The install page shows these details to whoever installs the app. Values to enter:
+      - Distribution status: **Sharing with anyone**
+      - Company/Department: `Keyrook (BRICK IT ALL LLC)`
+      - Customer support contact: `hello@keyrook.com`
+      - Privacy policy: `https://github.com/Keyrook-com/keyrook-shipgate/blob/main/PRIVACY.md`
+      - Terms of service: `https://github.com/Keyrook-com/keyrook-shipgate/blob/main/TERMS.md`
+      - Does your app store personal data?: **Yes**
+      - Atlassian apps for the link: Jira (required), with Confluence as the optional connected app
    3. Put the link in the README ("Try it as a judge") and in the Devpost form.
 4. **Test the installation link on a clean site**, not the development site. Follow the README judge steps 1–10 exactly. Check that the Confluence byline works after adding Confluence. Check whether MCP tool names carry a suffix in production, and update the README if they do. Run the video's agent flow once over MCP: request → approve in Jira → `consume-release-gate` returns `allowed: true`. So far only evaluation and verification have been tested over MCP.
 5. **Teamwork Graph:** check whether graph queries succeed on the clean site. If they do, the "Why this score" tab shows `twg` as the source. Record the result in `PLATFORM_NOTES.md` and in the TWG write-up.
 6. **Record the video** (section 6). Upload it to YouTube as **Public**. Use no copyrighted music.
-7. **🔒 approval: Marketplace bonus (optional).** Read section 7 first: multi-product apps can only be listed as paid apps.
-8. **🔒 approval: Public GitHub repository (optional).** Not required. If you publish one, pick a license first (section 8).
+7. **Marketplace bonus: skipped** (decided 2026-12-05, option (b) in section 7). Production stays shareable by installation link.
+8. **Public GitHub repository: done on 2026-12-04.** https://github.com/Keyrook-com/keyrook-shipgate, MIT license since 2026-12-05.
 9. **🔒 approval: Create and submit the Devpost project** with the texts in sections 4 and 5, the video link, the installation link and screenshots.
 10. After submitting, delete the demo work items on the development site.
 
@@ -85,13 +92,13 @@ A project admin approves a time-boxed release gate for one scope: staging deploy
 - Jira and Confluence triggers for automatic scanning.
 - A `rovo:agent`, a `rovo:skill` and seven `action`s, exposed to external agents through `rovo:mcp`.
 - Forge KVS for state, and Forge secret storage for a per-installation master key. Fingerprint and signing keys are derived from it.
-- Teamwork Graph curated queries for page owners and linked pull requests, with a REST fallback.
-- The core engines (scanner, scoring, gates, audit) are pure TypeScript with 142 tests. The same `skills/shipgate-preflight` folder is both the Forge skill and an open-source skill for Claude Code, Cursor and Kiro.
+- Teamwork Graph curated queries for page owners and linked pull requests, with graceful degradation to Jira and Confluence REST.
+- The core engines (scanner, scoring, gates, audit) are pure TypeScript with 156 tests. The same `skills/shipgate-preflight` folder is both the Forge skill and an open-source skill for Claude Code, Cursor and Kiro.
 
 **Challenges we ran into**
 
 - Testing over MCP showed that the Jira and Confluence installations had **separate storage**. A gate approved in Jira was invisible to external agents. We made the app multi-product (`app.compatibility`, Jira required), so one installation serves both. Now a gate revoked in Jira verifies as `REVOKED` over MCP.
-- Teamwork Graph denied every query on our Forge demo site, even with all graph scopes granted. We built the fallback so the score never depends on the graph being available, and the UI says which source each signal came from.
+- Making the score resilient to where it runs. Teamwork Graph availability varies by site, and fresh or restricted sites may not permit graph queries yet. ShipGate uses the graph when it answers and degrades gracefully to Jira and Confluence REST when it does not. The UI labels the source of every signal, so the verdict is always explainable.
 - We had to keep secrets out of every path, including audit details and logs, while still telling users exactly where a leak is.
 
 **Accomplishments that we're proud of**
@@ -132,17 +139,22 @@ It reads Jira and Confluence through Forge's product APIs and queries the Teamwo
 
 Link the README section "Try it as a judge" and paste its ten steps. Add the installation link at the top.
 
+### Links ("Try it out")
+
+- Installation link (from step 3.2)
+- Source code (MIT): https://github.com/Keyrook-com/keyrook-shipgate
+- Open-source agent skill: https://github.com/Keyrook-com/keyrook-shipgate/tree/main/skills/shipgate-preflight
+
 ## 5. Bonus prize write-ups
 
-Enter every bonus that fits; at most one can be won. In order of strength:
+**Focus (decided 2026-12-05): Best app with Atlassian MCP**, alongside the main category **Apps for Software Teams**. The Marketplace bonus is not entered (section 7). One submission can win only one bonus prize; the Rovo and Teamwork Graph write-ups below are optional extra selections.
 
-**Best app with Atlassian MCP.** ShipGate exposes all seven of its tools through `rovo:mcp`. The repository ships an open-source `SKILL.md` (MIT) that turns those tools into a release preflight for third-party agents. Before a deploy or merge, the agent evaluates the work item, stops on leaked secrets or blockers, requests a gate when sign-off is missing, and uses the gate only at the last moment, proceeding only when `allowed` is true. We tested this end to end from Claude Code: OAuth consent, tool discovery, evaluation, and verification of a gate approved in the Jira panel.
+**Best app with Atlassian MCP.** ShipGate exposes all seven of its tools through `rovo:mcp`. The public repository ships an open-source `SKILL.md` (MIT, https://github.com/Keyrook-com/keyrook-shipgate/tree/main/skills/shipgate-preflight) that turns those tools into a release preflight for third-party agents. Before a deploy or merge, the agent evaluates the work item, stops on leaked secrets or blockers, requests a gate when sign-off is missing, and uses the gate only at the last moment, proceeding only when `allowed` is true. We tested this end to end from Claude Code: OAuth consent, tool discovery, evaluation, and verification of a gate approved in the Jira panel.
 
 **Best Agents (Rovo).** ShipGate Guardian is a `rovo:agent` with conversation starters, a `rovo:skill` (`shipgate-preflight`) and seven reusable `action`s that other agents can invoke as tools. Its prompt requires it to call the evaluation before answering any "safe to ship?" question and forbids it from approving gates. Identity always comes from the Forge context, never from LLM-filled inputs.
 
-**Best apps with Teamwork Graph integration.** ShipGate consumes the Teamwork Graph through curated queries (`confluencePageOwners`, `jiraWorkItemLinkedExternalPullRequests`) to find doc owners and linked pull requests. These feed the "Documentation without owner" factor and the release context. _Only claim this if step 5 of the checklist shows that graph queries succeed. On our demo site they were denied, and ShipGate fell back to REST._
-
-**Best Marketplace published app.** Only if step 7 is done. Paste the listing link or the Marketplace review ticket link.
+**Best apps with Teamwork Graph integration.** ShipGate consumes the Teamwork Graph through curated queries (`confluencePageOwners`, `jiraWorkItemLinkedExternalPullRequests`) to find doc owners and linked pull requests. These feed the "Documentation without owner" factor and the release context. The integration degrades gracefully: on fresh or restricted sites where the graph is not available yet, ShipGate uses Jira and Confluence REST and labels the source, so the score never depends on a single data path.
+_Internal: select this bonus only if checklist step 5 shows graph queries succeeding on the clean site._
 
 ## 6. Video script (target 4:30)
 
@@ -165,7 +177,7 @@ Recording notes:
 - Never show a real token on screen. The demo work item's values are synthetic.
 - Keep it under 5 minutes; judges may stop watching after 5.
 
-## 7. Marketplace bonus: decision needed
+## 7. Marketplace bonus: skipped (option b, decided 2026-12-05)
 
 - The rules accept "published to the Marketplace or submitted for listing", proven with the listing link or the review ticket link.
 - ShipGate is now multi-product (Jira required, Confluence optional), because that is what makes Jira, Rovo and MCP share one storage. The Forge docs say multi-product apps "can only be listed on Marketplace as paid apps; free listings are not supported."
@@ -174,11 +186,12 @@ Recording notes:
   - **(a)** Submit a paid listing. This needs a Marketplace partner profile, pricing and the review process.
   - **(b)** Skip this bonus and put the effort into MCP and Agents.
   - **(c)** Publish a Jira-only variant. Confluence features would move to REST calls from Jira, if that is supported; this is unverified and would need a new design.
-- Recommendation: **(b)** unless there is time left after the video. The other bonuses are stronger and one submission can win only one bonus prize.
+- **Decision: (b).** Skip this bonus, keep the production installation link for judges, and focus on Apps for Software Teams and Best app with Atlassian MCP. One submission can win only one bonus prize.
 
-## 8. Open decisions for the project owner
+## 8. Decisions for the project owner
 
-1. **License.** `package.json` says `UNLICENSED`, and `SKILL.md` says MIT. If the repository goes public, pick a license for the app code. MIT matches the skill; "all rights reserved" keeps the code private while the skill stays MIT.
-2. **Public repository.** Optional. It helps judges read the code and makes the MCP bonus's "open-source skill.md" easy to find. 🔒 needs approval.
-3. **Marketplace** (section 7).
-4. **Teamwork Graph bonus claim** (checklist step 5).
+1. **License: MIT** for the whole repository (decided 2026-12-05). `LICENSE`, `package.json` and `SKILL.md` agree.
+2. **Public repository: done** (2026-12-04).
+3. **Marketplace: skipped** (section 7).
+4. **Teamwork Graph bonus claim:** open, depends on checklist step 5.
+5. **Governing law: Montana** (TERMS.md section 11, decided 2026-12-05).

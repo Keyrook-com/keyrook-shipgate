@@ -1,10 +1,10 @@
 # Keyrook ShipGate terms of service
 
-_Last updated: December 4, 2026_
+_Last updated: December 5, 2026_
 
-These terms apply to your use of the Keyrook ShipGate app ("ShipGate", "the app"), an Atlassian Forge app provided by Keyrook ("we", "us"). By installing or using ShipGate, you agree to these terms on behalf of yourself or the organisation you represent. If you do not agree, do not install or use the app.
+These terms apply to your use of the Keyrook ShipGate app ("ShipGate", "the app"), an Atlassian Forge app provided by Keyrook (BRICK IT ALL LLC) ("Keyrook", "we", "us"). By installing or using ShipGate, you agree to these terms on behalf of yourself or the organisation you represent. If you do not agree, do not install or use the app.
 
-Contact: **TODO(owner): support email or URL**
+Contact: [hello@keyrook.com](mailto:hello@keyrook.com) or <https://keyrook.com/contact/>
 
 ## 1. The service
 
@@ -32,7 +32,7 @@ You keep all rights to your content. ShipGate processes and stores data only as 
 
 ## 6. Intellectual property
 
-We keep all rights in the app, except for components published under an open-source licence; the `shipgate-preflight` agent skill, for example, is MIT licensed. You may not copy, modify or redistribute the app except as those licences or applicable law allow.
+ShipGate's source code, including the `shipgate-preflight` agent skill, is published under the [MIT License](LICENSE) at <https://github.com/Keyrook-com/keyrook-shipgate>. You may use, copy, modify and redistribute that code under the license's terms. The Keyrook name and logo are not licensed to you, and a modified copy must not be presented as the app we provide.
 
 ## 7. No warranty
 
@@ -52,8 +52,8 @@ We may update these terms. We will change the date at the top and note material 
 
 ## 11. Governing law
 
-**TODO(owner): choose the governing law and venue.**
+These terms are governed by the laws of the State of Montana, United States (excluding conflict-of-law rules), without limiting any mandatory consumer rights where you live.
 
 ## 12. Contact
 
-**TODO(owner): support email or URL**
+Email [hello@keyrook.com](mailto:hello@keyrook.com), or visit <https://keyrook.com/contact/>.
