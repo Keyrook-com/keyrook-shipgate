@@ -1,0 +1,52 @@
+# Phase 0 probe manifest: validates that the installed Forge CLI accepts
+# app.rovo + rovo:agent + action + rovo:mcp. Phase 2 replaces the modules
+# with the real triggers, UI modules, actions and Teamwork Graph scopes.
+# `forge register` will add app.id here.
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  # TODO(before production deploy): re-enable once on Forge CLI >= 16
+  # (CLI 14.2 rejects app.rovo; it becomes mandatory for rovo:mcp/rovo:skill on 2027-01-05).
+  # rovo:
+  #   tag: shipgate
+  #   description: Secret firewall and release confidence gate for Jira and Confluence
+  #   keywords:
+  #     - secrets
+  #     - release-gate
+modules:
+  rovo:agent:
+    - key: shipgate-guardian
+      name: ShipGate Guardian
+      description: Checks whether a Jira work item is safe to ship.
+      prompt: |
+        You are ShipGate Guardian. Use the available actions to check whether
+        ShipGate is reachable, and never repeat secret values back to the user.
+      conversationStarters:
+        - Is ShipGate installed and reachable?
+      actions:
+        - shipgate-ping
+  action:
+    - key: shipgate-ping
+      name: ShipGate ping
+      function: ping
+      actionVerb: GET
+      description: Health check that confirms ShipGate is installed and reachable on this site.
+      inputs:
+        note:
+          title: Note
+          type: string
+          required: false
+          description: Optional free-text note; it is never stored or echoed.
+  rovo:mcp:
+    - key: shipgate-mcp
+      name: ShipGate MCP
+      tools:
+        - shipgate-ping
+  function:
+    - key: ping
+      handler: index.ping
+permissions:
+  scopes:
+    - storage:app
