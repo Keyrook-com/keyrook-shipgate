@@ -56,6 +56,18 @@ Phase 1–2 code. Re-check anything marked Preview before the submission.
 - Confluence triggers: `avi:confluence:created:page`, `avi:confluence:updated:page` (scope `read:confluence-content.summary`).
   The payload carries only `content.id/title/space`, so the page body has to be fetched separately.
 - `trigger.filter.ignoreSelf: true` stops the app's own label or comment writes from triggering it again. Events can take up to 3 minutes to arrive.
+  `forge lint` rejects `ignoreSelf` on Confluence events ("works only with Jira events"). ShipGate never writes pages, so it needs none there.
+
+## Limits enforced by `forge lint` (CLI 14.2, read from `@forge/manifest`)
+
+- `function.key` is at most 23 characters (`modules-validator.js`, `functionKeyLength`).
+- `action.description` is at most 255 characters (the manifest schema).
+- `rovo:skill`: SKILL.md `name` is 1–64 characters; `description` is 50–1024 characters; `compatibility` is at most 500 characters; the body is at most 500 lines;
+  and every `dependencies.tools` key must appear in the body as a whole word (otherwise lint warns).
+- Scope names are checked against `scopes/shipyard-scopes.json`. All nine ShipGate scopes are valid, including
+  `read:page:confluence` and `read:graph:pull-request:external`. The trigger events map to `read:jira-work` and
+  `read:confluence-content.summary` (`mapping/product-event-to-scope-mapping.json`, "current").
+- Without `app.id`, lint stops at the schema check and does not validate modules, so lint only proves something once the app is registered.
 - `@forge/kvs`: `kvs.get/set/query().where('key', WhereConditions.beginsWith(...))`. Secrets go through `kvs.setSecret/getSecret/deleteSecret`
   (they cannot be queried), which fits the per-installation HMAC key. Scope `storage:app`.
 - UI Kit modules use `render: native` + `resource` + `resolver.function`: `jira:issuePanel` (title and icon required),

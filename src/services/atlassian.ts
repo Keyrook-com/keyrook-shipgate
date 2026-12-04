@@ -1,0 +1,164 @@
+/**
+ * Thin, typed adapter over Jira REST v3, Confluence REST v2 and the Teamwork
+ * Graph GraphQL API. Every call states whose identity it uses:
+ *  - 'user': the person in front of the UI / Rovo chat. Jira and Confluence
+ *    enforce their permissions, so a 404 here means "you can't see this".
+ *  - 'app': only for product triggers, which run without a user.
+ */
+import api, { route } from '@forge/api';
+
+export type Principal = 'user' | 'app';
+
+export class AtlassianError extends Error {
+  constructor(
+    readonly status: number,
+    readonly operation: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AtlassianError';
+  }
+
+  get isNotFoundOrForbidden(): boolean {
+    return this.status === 401 || this.status === 403 || this.status === 404;
+  }
+}
+
+type Route = ReturnType<typeof route>;
+
+const requester = (principal: Principal) => (principal === 'user' ? api.asUser() : api.asApp());
+
+async function call<T>(product: 'jira' | 'confluence', principal: Principal, operation: string, path: Route, init?: RequestInit): Promise<T> {
+  const client = requester(principal);
+  const headers = { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}) };
+  const response =
+    product === 'jira'
+      ? await client.requestJira(path, { ...init, headers } as never)
+      : await client.requestConfluence(path, { ...init, headers } as never);
+  if (!response.ok) {
+    // Never echo the response body: it may contain the very content we are protecting.
+    throw new AtlassianError(response.status, operation, `${operation} failed with HTTP ${response.status}`);
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+export interface JiraIssue {
+  id: string;
+  key: string;
+  fields: {
+    summary?: string;
+    description?: unknown;
+    status?: { name?: string; statusCategory?: { key?: string } };
+    assignee?: { accountId?: string; displayName?: string } | null;
+    issuelinks?: unknown[];
+    labels?: string[];
+    project?: { key?: string; name?: string };
+    updated?: string;
+  };
+}
+
+const ISSUE_FIELDS = 'summary,description,status,assignee,issuelinks,labels,project,updated';
+
+export function getIssue(principal: Principal, issueKey: string): Promise<JiraIssue> {
+  return call('jira', principal, 'Read issue', route`/rest/api/3/issue/${issueKey}?fields=${ISSUE_FIELDS}`);
+}
+
+export interface JiraComment {
+  id: string;
+  body?: unknown;
+}
+
+export async function getIssueComments(principal: Principal, issueKey: string, max = 100): Promise<JiraComment[]> {
+  const page = await call<{ comments?: JiraComment[] }>(
+    'jira',
+    principal,
+    'Read comments',
+    route`/rest/api/3/issue/${issueKey}/comment?maxResults=${String(max)}&orderBy=-created`,
+  );
+  return page.comments ?? [];
+}
+
+export function getRemoteLinks(principal: Principal, issueKey: string): Promise<unknown[]> {
+  return call('jira', principal, 'Read remote links', route`/rest/api/3/issue/${issueKey}/remotelink`);
+}
+
+export async function addIssueLabel(issueKey: string, label: string): Promise<void> {
+  await call('jira', 'app', 'Add label', route`/rest/api/3/issue/${issueKey}`, {
+    method: 'PUT',
+    body: JSON.stringify({ update: { labels: [{ add: label }] } }),
+  });
+}
+
+export async function searchRecentIssueKeys(principal: Principal, projectKey: string, max = 25): Promise<string[]> {
+  const jql = `project = "${projectKey.replace(/"/g, '')}" ORDER BY updated DESC`;
+  const result = await call<{ issues?: Array<{ key?: string }> }>(
+    'jira',
+    principal,
+    'Search issues',
+    route`/rest/api/3/search/jql?jql=${jql}&maxResults=${String(max)}&fields=summary`,
+  );
+  return (result.issues ?? []).map((issue) => issue.key).filter((key): key is string => Boolean(key));
+}
+
+export async function createIssue(
+  principal: Principal,
+  input: { projectKey: string; summary: string; description: unknown; labels: string[]; issueTypeName?: string },
+): Promise<{ id: string; key: string }> {
+  return call('jira', principal, 'Create issue', route`/rest/api/3/issue`, {
+    method: 'POST',
+    body: JSON.stringify({
+      fields: {
+        project: { key: input.projectKey },
+        summary: input.summary,
+        description: input.description,
+        labels: input.labels,
+        issuetype: { name: input.issueTypeName ?? 'Task' },
+      },
+    }),
+  });
+}
+
+export async function addIssueComment(principal: Principal, issueKey: string, body: unknown): Promise<void> {
+  await call('jira', principal, 'Add comment', route`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    body: JSON.stringify({ body }),
+  });
+}
+
+/** True when the current user is a project admin or Jira admin (allowed to approve/revoke gates). */
+export async function currentUserCanApprove(projectKey: string): Promise<boolean> {
+  const result = await call<{ permissions?: Record<string, { havePermission?: boolean }> }>(
+    'jira',
+    'user',
+    'Check permissions',
+    route`/rest/api/3/mypermissions?projectKey=${projectKey}&permissions=ADMINISTER_PROJECTS,ADMINISTER`,
+  );
+  const permissions = result.permissions ?? {};
+  return Boolean(permissions.ADMINISTER_PROJECTS?.havePermission || permissions.ADMINISTER?.havePermission);
+}
+
+export interface ConfluencePage {
+  id: string;
+  title?: string;
+  spaceId?: string;
+  ownerId?: string;
+  authorId?: string;
+  version?: { createdAt?: string; number?: number };
+  body?: { storage?: { value?: string } };
+  _links?: { webui?: string; base?: string };
+}
+
+export function getConfluencePage(principal: Principal, pageId: string): Promise<ConfluencePage> {
+  return call('confluence', principal, 'Read page', route`/wiki/api/v2/pages/${pageId}?body-format=storage`);
+}
+
+/**
+ * Teamwork Graph query (curated queries need no registration). Runs as the
+ * current user only; the platform offers no app-identity variant.
+ */
+export async function teamworkGraph(query: string, variables: Record<string, unknown>, operationName: string): Promise<unknown> {
+  const response = await api.asUser().requestTeamworkGraph(query, variables, operationName);
+  if (!response.ok) throw new AtlassianError(response.status, 'Teamwork Graph', `Teamwork Graph failed with HTTP ${response.status}`);
+  return response.json();
+}

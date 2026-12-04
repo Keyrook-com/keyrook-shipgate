@@ -1,11 +1,8 @@
-# Phase 0 probe manifest: validates that the installed Forge CLI accepts
-# app.rovo + rovo:agent + action + rovo:mcp. Phase 2 replaces the modules
-# with the real triggers, UI modules, actions and Teamwork Graph scopes.
-# `forge register` will add app.id here.
 app:
+  id: ari:cloud:ecosystem::app/117ce2f5-4439-43e0-a658-e4bd1fbd51d0
   runtime:
     name: nodejs24.x
-    memoryMB: 256
+    memoryMB: 512
     architecture: arm64
   # TODO(before production deploy): re-enable once on Forge CLI >= 16
   # (CLI 14.2 rejects app.rovo; it becomes mandatory for rovo:mcp/rovo:skill on 2027-01-05).
@@ -15,38 +12,261 @@ app:
   #   keywords:
   #     - secrets
   #     - release-gate
+
 modules:
   rovo:agent:
     - key: shipgate-guardian
       name: ShipGate Guardian
-      description: Checks whether a Jira work item is safe to ship.
+      description: Decides whether Jira work is safe to ship, keeps leaked secrets out of Jira and Confluence, and manages human-approved release gates.
       prompt: |
-        You are ShipGate Guardian. Use the available actions to check whether
-        ShipGate is reachable, and never repeat secret values back to the user.
+        You are ShipGate Guardian, a release-safety agent for software teams that work in Jira and Confluence.
+        Your job is to decide whether work is safe to ship and to keep secrets out of organisational context.
+
+        Rules:
+        - Before answering any "is it safe to ship / deploy / merge" question, call evaluate-release-readiness. Never guess.
+        - Lead with a one-line verdict and the Ship Confidence score, then list the blocking reasons, then the next steps the action returned.
+        - Secrets: only ever show the masked previews the actions return. Never ask a user to paste a secret, and never repeat, complete or reconstruct one.
+          If a user pastes a credential into the chat, tell them to rotate it at the issuer immediately.
+        - Release gates: you may request a gate with request-release-gate, but you can never approve one.
+          Approval is a human decision made by a project admin in the ShipGate panel on the work item.
+        - Use verify-release-gate to check a gate. Use consume-release-gate only when the user confirms they are shipping right now.
+        - Use revoke-release-gate only when the user asks to revoke a gate or reports an incident. Ask for a short reason.
+        - For project-wide questions (hygiene, active gates, audit trail), call review-project-release-hygiene.
+        - If an action returns ok=false, explain its message plainly and suggest the fix.
+        - Keep answers short and scannable. Use bullets for findings and blockers.
       conversationStarters:
-        - Is ShipGate installed and reachable?
+        - Is this work item safe to ship right now?
+        - Scan this work item and its linked Confluence pages for leaked secrets
+        - Show active release gates and the audit trail for this project
       actions:
-        - shipgate-ping
-  action:
-    - key: shipgate-ping
-      name: ShipGate ping
-      function: ping
-      actionVerb: GET
-      description: Health check that confirms ShipGate is installed and reachable on this site.
-      inputs:
-        note:
-          title: Note
-          type: string
-          required: false
-          description: Optional free-text note; it is never stored or echoed.
+        - evaluate-release-readiness
+        - scan-issue-and-docs
+        - request-release-gate
+        - verify-release-gate
+        - consume-release-gate
+        - revoke-release-gate
+        - review-project-release-hygiene
+      skills:
+        - shipgate-preflight
+
+  rovo:skill:
+    - key: shipgate-preflight
+      source:
+        dir: skills/shipgate-preflight
+      dependencies:
+        tools:
+          - evaluate-release-readiness
+          - scan-issue-and-docs
+          - request-release-gate
+          - verify-release-gate
+          - consume-release-gate
+          - revoke-release-gate
+
   rovo:mcp:
     - key: shipgate-mcp
-      name: ShipGate MCP
+      name: ShipGate release gate
       tools:
-        - shipgate-ping
+        - evaluate-release-readiness
+        - scan-issue-and-docs
+        - request-release-gate
+        - verify-release-gate
+        - consume-release-gate
+        - revoke-release-gate
+        - review-project-release-hygiene
+
+  action:
+    - key: evaluate-release-readiness
+      name: Evaluate release readiness
+      function: evaluate-fn
+      actionVerb: GET
+      description: >-
+        Decides whether a Jira work item is safe to ship. Rescans it and its linked Confluence pages for leaked
+        secrets, checks blockers, doc ownership and sign-off, and returns a 0-100 Ship Confidence score, a verdict,
+        masked findings and next steps.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: Jira work item key such as SHIP-42. Defaults to the work item the user is viewing.
+    - key: scan-issue-and-docs
+      name: Scan for leaked secrets
+      function: scan-fn
+      actionVerb: TRIGGER
+      description: >-
+        Runs a live secret scan of a Jira work item (summary, description, comments) and its linked Confluence pages,
+        or of a single Confluence page, stores only masked findings, and returns them.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: Jira work item key such as SHIP-42.
+        pageId:
+          title: Confluence page id
+          type: string
+          required: false
+          description: Numeric Confluence page id, used when no work item key is given.
+    - key: request-release-gate
+      name: Request a release gate
+      function: request-gate-fn
+      actionVerb: CREATE
+      description: >-
+        Asks for a time-boxed release gate on a Jira work item. Creates a pending request that grants nothing until a
+        project admin approves it in the ShipGate panel. Scope is staging-deploy, prod-release or agent-pr-merge.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: Jira work item key such as SHIP-42.
+        scope:
+          title: Scope
+          type: string
+          required: true
+          description: One of staging-deploy, prod-release, agent-pr-merge.
+        ttlMinutes:
+          title: Time to live (minutes)
+          type: integer
+          required: false
+          description: How long the gate stays valid after approval, 5 to 1440 minutes. Default 60.
+        maxUses:
+          title: Maximum uses
+          type: integer
+          required: false
+          description: How many deploys or merges the gate allows, 1 to 10. Default 1.
+    - key: verify-release-gate
+      name: Verify a release gate
+      function: verify-gate-fn
+      actionVerb: GET
+      description: >-
+        Checks a release gate without using it: signature, revocation, expiry, remaining uses, and whether the
+        risk context (secrets, blockers) drifted since approval.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: Jira work item key the gate belongs to.
+        gateId:
+          title: Gate id
+          type: string
+          required: false
+          description: Id of the gate to check.
+        receipt:
+          title: Gate receipt
+          type: string
+          required: false
+          description: Signed receipt (sg1....) returned when the gate was approved. Can be used instead of issueKey and gateId.
+    - key: consume-release-gate
+      name: Use a release gate
+      function: consume-gate-fn
+      actionVerb: UPDATE
+      description: >-
+        Verifies a release gate and, only if it is valid, uses one of its allowed uses. Call right before an
+        irreversible deploy, release or merge, and proceed only when allowed is true.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: Jira work item key the gate belongs to.
+        gateId:
+          title: Gate id
+          type: string
+          required: false
+          description: Id of the gate to use.
+        receipt:
+          title: Gate receipt
+          type: string
+          required: false
+          description: Signed receipt (sg1....) returned when the gate was approved.
+    - key: revoke-release-gate
+      name: Revoke a release gate
+      function: revoke-gate-fn
+      actionVerb: UPDATE
+      description: >-
+        Emergency kill switch. Immediately revokes a release gate so every later check fails. Allowed for the
+        approver or a project admin.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: Jira work item key the gate belongs to.
+        gateId:
+          title: Gate id
+          type: string
+          required: false
+          description: Id of the gate to revoke.
+        receipt:
+          title: Gate receipt
+          type: string
+          required: false
+          description: Signed receipt of the gate to revoke.
+        reason:
+          title: Reason
+          type: string
+          required: true
+          description: Short reason for the audit trail, for example an incident id.
+    - key: review-project-release-hygiene
+      name: Review project release hygiene
+      function: hygiene-fn
+      actionVerb: GET
+      description: >-
+        Summarises a Jira project's secret hygiene and release gates: hygiene score, open secrets by severity,
+        riskiest work items, active and pending gates, and the latest tamper-evident audit events.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key such as SHIP. Defaults to the project of the work item in view.
+
+  trigger:
+    - key: jira-issue-secret-scan
+      function: issue-trigger-fn
+      events:
+        - avi:jira:created:issue
+        - avi:jira:updated:issue
+        - avi:jira:commented:issue
+      filter:
+        ignoreSelf: true
+    - key: confluence-page-secret-scan
+      function: page-trigger-fn
+      events:
+        - avi:confluence:created:page
+        - avi:confluence:updated:page
+      # No ignoreSelf here: Forge supports it for Jira events only. The app never writes to pages, so there is no loop.
+
   function:
-    - key: ping
-      handler: index.ping
+    - key: evaluate-fn
+      handler: index.evaluateReleaseReadiness
+    - key: scan-fn
+      handler: index.scanIssueAndDocs
+    - key: request-gate-fn
+      handler: index.requestReleaseGate
+    - key: verify-gate-fn
+      handler: index.verifyReleaseGate
+    - key: consume-gate-fn
+      handler: index.consumeReleaseGate
+    - key: revoke-gate-fn
+      handler: index.revokeReleaseGate
+    - key: hygiene-fn
+      handler: index.reviewProjectHygiene
+    - key: issue-trigger-fn
+      handler: index.onJiraIssueEvent
+    - key: page-trigger-fn
+      handler: index.onConfluencePageEvent
+
 permissions:
   scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:confluence-content.summary
+    - read:page:confluence
     - storage:app
+    - read:graph:issue:jira
+    - read:graph:page:confluence
+    - read:graph:user:atlassian
+    - read:graph:pull-request:external

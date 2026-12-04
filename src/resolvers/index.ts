@@ -1,0 +1,67 @@
+/**
+ * UI Kit resolvers for the Jira issue panel, Jira project page and Confluence
+ * byline item. The work item / project / page always comes from the Forge
+ * render context, never from the frontend payload.
+ */
+import Resolver from '@forge/resolver';
+import { toErrorResult } from '../services/responses';
+import * as shipgate from '../services/shipgate';
+
+type Ctx = {
+  accountId?: string;
+  cloudId?: string;
+  extension?: {
+    issue?: { key?: string };
+    project?: { key?: string };
+    content?: { id?: string | number };
+  };
+};
+
+const resolver = new Resolver();
+
+function caller(context: Ctx): shipgate.Caller {
+  return shipgate.callerFrom(context, 'user', 'ui');
+}
+
+const issueKeyOf = (context: Ctx) => context.extension?.issue?.key;
+const projectKeyOf = (context: Ctx) => context.extension?.project?.key ?? '';
+const pageIdOf = (context: Ctx) => {
+  const id = context.extension?.content?.id;
+  return id === undefined ? '' : String(id);
+};
+
+function define(name: string, handler: (payload: Record<string, unknown>, context: Ctx) => Promise<unknown>) {
+  resolver.define(name, async ({ payload, context }) => {
+    try {
+      return { ok: true, data: await handler((payload ?? {}) as Record<string, unknown>, context as Ctx) };
+    } catch (error) {
+      return toErrorResult(error);
+    }
+  });
+}
+
+// Jira issue panel
+define('getIssueState', (_payload, context) => shipgate.evaluate(issueKeyOf(context), caller(context)));
+define('approveGate', (payload, context) => shipgate.approveGate({ ...payload, issueKey: issueKeyOf(context) }, caller(context)));
+define('revokeGate', (payload, context) =>
+  shipgate.revokeGate({ issueKey: issueKeyOf(context), gateId: payload.gateId, reason: payload.reason }, caller(context)),
+);
+define('markRotated', (payload, context) =>
+  shipgate.markFindingRotated({ issueKey: issueKeyOf(context), findingId: payload.findingId, locationRef: payload.locationRef }, caller(context)),
+);
+
+// Jira project page
+define('getProjectOverview', (_payload, context) => shipgate.projectOverview(projectKeyOf(context), caller(context)));
+define('scanProject', (_payload, context) => shipgate.scanProject(projectKeyOf(context), caller(context)));
+define('seedDemo', (_payload, context) => shipgate.seedDemoIssue(projectKeyOf(context), caller(context)));
+
+// Confluence byline
+define('getPageState', async (_payload, context) => {
+  const scan = await shipgate.scanPage(pageIdOf(context), caller(context));
+  return { pageId: scan.record.pageId, title: scan.record.title, scannedAt: scan.record.scannedAt, findings: scan.record.findings };
+});
+define('markPageRotated', (payload, context) =>
+  shipgate.markFindingRotated({ pageId: pageIdOf(context), findingId: payload.findingId }, caller(context)),
+);
+
+export const handler = resolver.getDefinitions();
