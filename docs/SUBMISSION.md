@@ -119,7 +119,7 @@ Each project can tune its policy: the minimum score for "Ship ready", whether a 
 **What's next**
 
 - Gates for Bitbucket and GitHub pipelines that call `consume-release-gate` from CI.
-- Per-project policy (thresholds and penalties) in the project page.
+- Custom secret detector rules and per-severity penalty weights in the project policy.
 - Scanning attachments.
 - Writing ShipGate's verdicts into the Teamwork Graph so other agents can use them.
 
@@ -159,20 +159,19 @@ Link the README section "Try it as a judge" and paste its twelve steps. Add the 
 **Best apps with Teamwork Graph integration.** ShipGate consumes the Teamwork Graph through curated queries (`confluencePageOwners`, `jiraWorkItemLinkedExternalPullRequests`) to find doc owners and linked pull requests. These feed the "Documentation without owner" factor and the release context. The integration degrades gracefully: on fresh or restricted sites where the graph is not available yet, ShipGate uses Jira and Confluence REST and labels the source, so the score never depends on a single data path.
 _Internal: select this bonus only if checklist step 5 shows graph queries succeeding on the clean site._
 
-## 6. Video script (target 4:30)
+## 6. Video script (target 4:25)
 
 | Time | Scene | Say |
 |---|---|---|
-| 0:00–0:25 | Jira work item with a pasted deploy key | "Teams paste credentials into Jira to unblock a pipeline. Rovo and coding agents now read that context, and agents can merge and deploy. ShipGate puts a human-approved gate in that path." |
-| 0:25–1:05 | Project page → **Create demo work item** → open it → ShipGate panel | Point out 5/100, *Blocked: leaked secrets*, masked values only, the `shipgate-secret-alert` label. "The demo values are synthetic." |
-| 1:05–1:30 | **Why this score** tab | Every factor and its points. Teamwork Graph source or fallback. |
-| 1:30–1:55 | **Mark rotated** ×3 | 75/100, *Needs sign-off*. "Deleting text doesn't un-leak a secret, so rotation is an explicit, audited step." |
-| 1:55–2:40 | Claude Code terminal with the skill | "Deploy PLAT-… to staging." The agent runs the preflight, requests a gate and stops: "a project admin must approve it." |
-| 2:40–3:05 | Back in Jira: approve the pending request | Receipt modal shown once, 85/100, *Ship ready*. |
-| 3:05–3:30 | Claude Code again | The agent verifies and uses the gate (`allowed: true`), then reports the gate id and the uses left. |
-| 3:30–3:55 | Rovo → ShipGate Guardian | "Is this work item safe to ship right now?" It answers from the evaluation. |
-| 3:55–4:15 | Revoke with a reason → Audit trail tab | "Kill switch." *Audit chain verified*. |
-| 4:15–4:30 | Confluence byline scan, then the closing title | "ShipGate: context-aware secret firewall and release gate for Jira, Confluence, Rovo and AI coding agents." |
+| 0:00–0:20 | Jira work item with a pasted deploy key | "Teams paste credentials into Jira to unblock a pipeline. Rovo and coding agents now read that context, and agents can merge and deploy. ShipGate puts a human-approved gate in that path." |
+| 0:20–0:55 | Project page → **Create demo work item** → open it → ShipGate panel | Point out **5/100, Blocked: leaked secrets**, masked values only, provider-specific rotation steps, and the `shipgate-secret-alert` label. "The demo values are synthetic; raw secrets are never stored." |
+| 0:55–1:25 | **Why this score** tab → **Mark rotated** ×3 | Show the factor breakdown (with Teamwork Graph / REST source badge), then mark rotated ×3 → **75/100, Needs sign-off**. "Deleting text doesn't un-leak a secret, so rotation is explicit and audited." |
+| 1:25–2:05 | Claude Code terminal with `shipgate-preflight` skill over Atlassian MCP | "Deploy PLAT-… to staging." The agent evaluates, calls `request-release-gate`, and stops: "approval is intentionally not an MCP tool, so a project admin must approve it." |
+| 2:05–2:35 | Back in Jira: Project page warning banner & Pending queue (briefly mention **Deny** + **Policy** + **MCP & agents** tabs) → Approve gate in work item | Receipt modal (`sg1.…`) shown once, **85/100, Ship ready**. |
+| 2:35–3:05 | Claude Code again | The agent runs `consume-release-gate` (`allowed: true`) and reports the gate id and uses left. |
+| 3:05–3:40 | Live **Context Drift** check in Jira | Paste a synthetic token (`SMOKE_TEST_TOKEN=Rk7mQ2vX9pL4tW8z`) in a comment → click **Check** on the gate → 6-step verification modal fails closed with **`DRIFT_DETECTED`**. "Signature is still valid, but the context changed after approval." |
+| 3:40–4:05 | Rovo → **ShipGate Guardian** → Revoke kill-switch → Project **Audit trail** | Ask Rovo *"Is this work item safe to ship right now?"*, hit **Revoke** with a reason, show **Audit chain verified** across every event. |
+| 4:05–4:25 | Confluence byline scan → Closing title | "Keyrook ShipGate: context-aware secret firewall and release gate for Jira, Confluence, Rovo and AI coding agents, built 100% on Forge." |
 
 Recording notes:
 

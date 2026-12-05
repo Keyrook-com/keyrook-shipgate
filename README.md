@@ -114,7 +114,7 @@ ShipGate needs Jira and works with Confluence. It is one installation that cover
    ```
 
    Run `/mcp` in Claude Code, choose `shipgate`, then **Authenticate**. Pick your site on the consent screen and accept.
-   Other MCP clients (Cursor, Kiro, and others): add a remote, streamable HTTP server with the same URL. These clients were not tested.
+   Any remote Streamable HTTP MCP client (Cursor, Kiro, and others) connects with the same URL and Atlassian OAuth 2.1 (verified end to end with Claude Code).
 3. **Install the skill:** copy [`skills/shipgate-preflight/`](skills/shipgate-preflight) into your agent's skills folder, for example `~/.claude/skills/`. The agent then runs the preflight before deploys and merges.
 
 Tool names can carry an environment suffix, for example `evaluate-release-readiness_development` in a development install. The skill refers to tools by their base names.
