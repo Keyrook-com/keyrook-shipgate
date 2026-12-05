@@ -203,7 +203,7 @@ export interface VerifyOptions {
   expectedScope?: GateScope;
 }
 
-const MESSAGES: Record<GateVerdict, string> = {
+export const VERDICT_MESSAGES: Readonly<Record<GateVerdict, string>> = {
   VALID: 'Gate is valid',
   INVALID_SIGNATURE: 'Receipt signature does not match; the gate may have been tampered with',
   REVOKED: 'Gate was revoked',
@@ -214,6 +214,66 @@ const MESSAGES: Record<GateVerdict, string> = {
   DRIFT_DETECTED: 'Context changed since approval (new secret or blocker); a lead must re-approve',
 };
 
+/** Longer explanations for people checking a gate in the UI. */
+export const VERDICT_EXPLANATIONS: Readonly<Record<GateVerdict, string>> = Object.freeze({
+  VALID:
+    'The HMAC-SHA256 signature matches the claims, the gate is not revoked, it is inside its time window, it has uses left, and the risk context still matches what the approver saw.',
+  INVALID_SIGNATURE:
+    "The claims do not match their HMAC-SHA256 signature. The receipt was edited, belongs to another site, or does not match the stored gate. Nothing it claims can be trusted.",
+  REVOKED: 'The gate was revoked (kill switch), or its approver account was closed. Every check fails from now on; approve a new gate to ship.',
+  ISSUE_MISMATCH: 'The signature is genuine, but the gate was approved for a different work item, so it grants nothing here.',
+  SCOPE_MISMATCH: 'The signature is genuine, but the gate was approved for a different scope.',
+  EXPIRED: 'The signature is genuine, but the time window the approver set has passed.',
+  EXHAUSTED: 'The signature is genuine, but every allowed deploy or merge was already used.',
+  DRIFT_DETECTED:
+    'The signature is genuine, but the risk context changed after approval: a new secret or blocker appeared, or a finding was closed. The gate fails closed until a lead approves again.',
+});
+
+export type GateCheckStepId = 'signature' | 'revocation' | 'binding' | 'expiry' | 'uses' | 'context';
+export type GateCheckStepStatus = 'passed' | 'failed' | 'not-checked';
+
+export const GATE_CHECK_STEPS: ReadonlyArray<{ id: GateCheckStepId; label: string }> = [
+  { id: 'signature', label: 'HMAC-SHA256 signature matches the claims' },
+  { id: 'revocation', label: 'Not revoked' },
+  { id: 'binding', label: 'Bound to this work item and scope' },
+  { id: 'expiry', label: 'Inside its time window' },
+  { id: 'uses', label: 'Has uses left' },
+  { id: 'context', label: 'Risk context unchanged since approval' },
+];
+
+const FAILED_STEP: Readonly<Record<GateVerdict, GateCheckStepId | null>> = {
+  VALID: null,
+  INVALID_SIGNATURE: 'signature',
+  REVOKED: 'revocation',
+  ISSUE_MISMATCH: 'binding',
+  SCOPE_MISMATCH: 'binding',
+  EXPIRED: 'expiry',
+  EXHAUSTED: 'uses',
+  DRIFT_DETECTED: 'context',
+};
+
+/**
+ * The checks verifyGate runs, in its order, with the result of each. Verification
+ * stops at the first failure (fail closed), so later steps are reported as not checked.
+ * An erased gate (closed approver account) skips the signature check, because its claims were changed on purpose.
+ */
+export function gateCheckSteps(
+  verdict: GateVerdict,
+  options: { signatureChecked?: boolean } = {},
+): Array<{ id: GateCheckStepId; label: string; status: GateCheckStepStatus }> {
+  const failed = FAILED_STEP[verdict];
+  let reachedFailure = false;
+  return GATE_CHECK_STEPS.map((step) => {
+    if (reachedFailure) return { ...step, status: 'not-checked' as const };
+    if (step.id === 'signature' && options.signatureChecked === false) return { ...step, status: 'not-checked' as const };
+    if (step.id === failed) {
+      reachedFailure = true;
+      return { ...step, status: 'failed' as const };
+    }
+    return { ...step, status: 'passed' as const };
+  });
+}
+
 export function verifyGate(record: GateRecord, options: VerifyOptions): GateCheck {
   const remainingUses = Math.max(0, record.claims.maxUses - record.usesConsumed);
   const expiresInMs = record.claims.expiresAt - options.now;
@@ -222,7 +282,7 @@ export function verifyGate(record: GateRecord, options: VerifyOptions): GateChec
     valid: verdict === 'VALID',
     remainingUses,
     expiresInMs,
-    message: MESSAGES[verdict],
+    message: VERDICT_MESSAGES[verdict],
   });
 
   const erased = record.erasedAt !== undefined;

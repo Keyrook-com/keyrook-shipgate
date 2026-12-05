@@ -4,6 +4,8 @@
  * render context, never from the frontend payload.
  */
 import Resolver from '@forge/resolver';
+import { projectKeyOf as projectOfIssue } from '../core/ari';
+import { isIssueKey } from '../core/gate-engine';
 import { toErrorResult } from '../services/responses';
 import * as shipgate from '../services/shipgate';
 
@@ -30,6 +32,18 @@ const pageIdOf = (context: Ctx) => {
   return id === undefined ? '' : String(id);
 };
 
+/**
+ * The work item an action applies to: the one in view on the issue panel, or, on
+ * the project page, one named in the payload that must belong to the project in view.
+ */
+function issueKeyInView(payload: Record<string, unknown>, context: Ctx): string {
+  const inView = issueKeyOf(context);
+  if (inView) return inView;
+  const named = payload.issueKey;
+  if (isIssueKey(named) && projectOfIssue(named) === projectKeyOf(context)) return named;
+  throw new shipgate.ShipGateError('INVALID_INPUT', 'The work item must belong to the project in view');
+}
+
 function define(name: string, handler: (payload: Record<string, unknown>, context: Ctx) => Promise<unknown>) {
   resolver.define(name, async ({ payload, context }) => {
     try {
@@ -55,16 +69,33 @@ define('revokeGate', (payload, context) =>
 define('markRotated', (payload, context) =>
   shipgate.markFindingRotated({ issueKey: issueKeyOf(context), findingId: payload.findingId, locationRef: payload.locationRef }, caller(context)),
 );
+define('verifyReceipt', (payload, context) =>
+  shipgate.inspectGate({ issueKey: issueKeyOf(context), gateId: payload.gateId, receipt: payload.receipt }, caller(context)),
+);
+
+// Jira issue panel and project page
+define('denyGate', (payload, context) =>
+  shipgate.denyGateRequest(
+    { issueKey: issueKeyInView(payload, context), pendingGateId: payload.pendingGateId, reason: payload.reason },
+    caller(context),
+  ),
+);
 
 // Jira project page
 define('getProjectOverview', (_payload, context) => shipgate.projectOverview(projectKeyOf(context), caller(context)));
 define('scanProject', (_payload, context) => shipgate.scanProject(projectKeyOf(context), caller(context)));
 define('seedDemo', (_payload, context) => shipgate.seedDemoIssue(projectKeyOf(context), caller(context)));
+define('saveProjectPolicy', (payload, context) => shipgate.saveProjectPolicy(projectKeyOf(context), payload.policy, caller(context)));
 
 // Confluence byline
 define('getPageState', async (_payload, context) => {
   const scan = await shipgate.scanPage(pageIdOf(context), caller(context));
-  return { pageId: scan.record.pageId, title: scan.record.title, scannedAt: scan.record.scannedAt, findings: scan.record.findings };
+  return {
+    pageId: scan.record.pageId,
+    title: scan.record.title,
+    scannedAt: scan.record.scannedAt,
+    findings: scan.record.findings.map(shipgate.withCurrentRemediation),
+  };
 });
 define('markPageRotated', (payload, context) =>
   shipgate.markFindingRotated({ pageId: pageIdOf(context), findingId: payload.findingId }, caller(context)),

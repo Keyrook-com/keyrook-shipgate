@@ -12,12 +12,14 @@
  *   audit:<SCOPE>:<inverted seq>       AuditEvent (newest first in key order)
  *   audit-head:<SCOPE>                 last AuditEvent of the scope
  *   privacy:report                     PersonalDataReportState
+ *   policy:<PROJECT>                   StoredProjectPolicy (updatedBy is swept by services/privacy.ts)
  */
 import { kvs, WhereConditions } from '@forge/kvs';
 import { appendAudit, type AuditEvent, type AuditInput } from '../core/audit';
 import { generateKey, hmacSha256Hex } from '../core/crypto-utils';
 import type { StoredFinding } from '../core/findings';
 import type { GateRecord, PendingGate } from '../core/gate-engine';
+import type { StoredProjectPolicy } from '../core/policy';
 
 const MASTER_KEY = 'shipgate:master-key';
 const MAX_SEQ = 9_999_999_999;
@@ -53,6 +55,7 @@ export const keys = {
   audit: (scope: string, seq: number) => `audit:${scope}:${String(MAX_SEQ - seq).padStart(10, '0')}`,
   auditHead: (scope: string) => `audit-head:${scope}`,
   personalDataReport: 'privacy:report',
+  policy: (projectKey: string) => `policy:${projectKey}`,
 };
 
 /** FAIL_IF_EXISTS rejections surface as ForgeKvsAPIError (HTTP 409); the exact code string is undocumented. */
@@ -131,6 +134,9 @@ export async function* iterateByPrefix(prefix: string): AsyncGenerator<{ key: st
 
 /** Overwrites a record found by a sweep. Only the personal data eraser uses this. */
 export const replaceRecord = (key: string, value: unknown) => kvs.set(key, value);
+
+export const getProjectPolicy = (projectKey: string) => kvs.get<StoredProjectPolicy>(keys.policy(projectKey));
+export const saveProjectPolicy = (record: StoredProjectPolicy) => kvs.set(keys.policy(record.projectKey), record);
 
 export const getPersonalDataReportState = () => kvs.get<PersonalDataReportState>(keys.personalDataReport);
 export const savePersonalDataReportState = (state: PersonalDataReportState) => kvs.set(keys.personalDataReport, state);

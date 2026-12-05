@@ -25,9 +25,10 @@ function issueKeyFrom(payload: ActionPayload): unknown {
   return payload?.context?.jira?.issueKey;
 }
 
-const asInt = (value: unknown, fallback: number) => {
+/** An integer the agent supplied, or undefined so the project's policy default applies. */
+const optionalInt = (value: unknown): number | undefined => {
   const n = typeof value === 'string' ? Number.parseInt(value, 10) : typeof value === 'number' ? value : Number.NaN;
-  return Number.isFinite(n) ? Math.trunc(n) : fallback;
+  return Number.isFinite(n) ? Math.trunc(n) : undefined;
 };
 
 async function run<T>(work: () => Promise<T>): Promise<T | ReturnType<typeof toErrorResult>> {
@@ -53,7 +54,12 @@ export const scanIssueAndDocs = (payload: ActionPayload, context: unknown) =>
         pageId: scan.record.pageId,
         title: scan.record.title,
         newFindings: scan.newFindings.length,
-        openFindings: open.map((f) => ({ rule: f.ruleName, severity: f.severity, maskedPreview: f.maskedPreview })),
+        openFindings: open.map((f) => ({
+          rule: f.ruleName,
+          severity: f.severity,
+          maskedPreview: f.maskedPreview,
+          howToFix: shipgate.withCurrentRemediation(f).remediation,
+        })),
       };
     }
     const evaluation = await shipgate.evaluate(issueKeyFrom(payload), who);
@@ -67,8 +73,8 @@ export const requestReleaseGate = (payload: ActionPayload, context: unknown) =>
       {
         issueKey: issueKeyFrom(payload),
         scope: payload?.scope,
-        ttlMinutes: asInt(payload?.ttlMinutes, 60),
-        maxUses: asInt(payload?.maxUses, 1),
+        ttlMinutes: optionalInt(payload?.ttlMinutes),
+        maxUses: optionalInt(payload?.maxUses),
       },
       caller(payload, context),
     );
@@ -78,6 +84,8 @@ export const requestReleaseGate = (payload: ActionPayload, context: unknown) =>
       gateId: result.pending.gateId,
       issueKey: result.pending.issueKey,
       scope: result.pending.scope,
+      ttlMinutes: result.pending.ttlMinutes,
+      maxUses: result.pending.maxUses,
       currentVerdict: result.verdict,
       shipConfidence: result.score,
       message: 'Request recorded. A project admin must approve it in the ShipGate panel on the work item; nothing is allowed until then.',

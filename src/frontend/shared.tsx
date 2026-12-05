@@ -5,10 +5,28 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, showFlag } from '@forge/bridge';
-import { Lozenge, SectionMessage, Spinner, Stack, Text, User } from '@forge/react';
+import {
+  Button,
+  ButtonGroup,
+  Label,
+  List,
+  ListItem,
+  Lozenge,
+  Modal,
+  ModalBody,
+  ModalFooter,
+  ModalHeader,
+  ModalTitle,
+  SectionMessage,
+  Spinner,
+  Stack,
+  Text,
+  Textfield,
+  User,
+} from '@forge/react';
 import type { Verdict } from '../core/context-engine';
 import type { Severity } from '../core/detectors';
-import type { StoredFinding } from '../core/findings';
+import { ROTATE_STEP, type StoredFinding } from '../core/findings';
 import { AUTOMATED_ACTORS, ERASED_ACCOUNT } from '../core/personal-data';
 import type { GateLifecycle } from '../core/project-summary';
 import type { LocationKind } from '../core/secret-scanner';
@@ -184,6 +202,73 @@ export function LoadError({ message }: { message: string }) {
 }
 
 export const MASKED_NOTE = 'Values are masked. ShipGate stores only keyed fingerprints and never shows or keeps a raw secret.';
+
+export const inputValue = (event: unknown) => String((event as { target?: { value?: unknown } })?.target?.value ?? '');
+
+type RemediationFinding = Pick<StoredFinding, 'ruleId' | 'ruleName' | 'remediation' | 'status'>;
+
+/** One rotation step per detector that has an open finding, so the table above stays compact. */
+export function RotationSteps({ findings }: { findings: readonly RemediationFinding[] }) {
+  const byRule = new Map<string, RemediationFinding>();
+  for (const f of findings) if (f.status === 'OPEN' && f.remediation && !byRule.has(f.ruleId)) byRule.set(f.ruleId, f);
+  if (byRule.size === 0) return null;
+  return (
+    <SectionMessage appearance="information" title="How to rotate">
+      <Stack space="space.100">
+        <List type="unordered">
+          {[...byRule.values()].map((f) => (
+            <ListItem key={f.ruleId}>
+              <Text>
+                <Text weight="bold">{f.ruleName}:</Text> {f.remediation}
+              </Text>
+            </ListItem>
+          ))}
+        </List>
+        <Text color="color.text.subtle" size="small">
+          {ROTATE_STEP}
+        </Text>
+      </Stack>
+    </SectionMessage>
+  );
+}
+
+/** Confirmation with a required reason that goes into the audit trail (revoke a gate, deny a request). */
+export function ReasonModal(props: {
+  title: string;
+  body: string;
+  confirmLabel: string;
+  busyLabel: string;
+  busy: boolean;
+  disabled: boolean;
+  onConfirm: (reason: string) => void;
+  onClose: () => void;
+}) {
+  const [reason, setReason] = useState('');
+  return (
+    <Modal onClose={props.onClose} width="small">
+      <ModalHeader>
+        <ModalTitle appearance="danger">{props.title}</ModalTitle>
+      </ModalHeader>
+      <ModalBody>
+        <Stack space="space.100">
+          <Text>{props.body}</Text>
+          <Label labelFor="shipgate-reason">Reason (kept in the audit trail)</Label>
+          <Textfield id="shipgate-reason" maxLength={200} value={reason} onChange={(e) => setReason(inputValue(e))} />
+        </Stack>
+      </ModalBody>
+      <ModalFooter>
+        <ButtonGroup label={props.title}>
+          <Button appearance="subtle" onClick={props.onClose}>
+            Cancel
+          </Button>
+          <Button appearance="danger" isDisabled={props.disabled || reason.trim().length === 0} onClick={() => props.onConfirm(reason)}>
+            {props.busy ? props.busyLabel : props.confirmLabel}
+          </Button>
+        </ButtonGroup>
+      </ModalFooter>
+    </Modal>
+  );
+}
 
 /** An account ID as stored by ShipGate: a person, the app itself, or an erased closed account. */
 export function Person({ accountId }: { accountId: string | undefined }) {

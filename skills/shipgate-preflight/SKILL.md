@@ -33,7 +33,7 @@ Run this skill **before** any irreversible shipping action:
    |---|---|
    | `BLOCKED_SECRETS` | **Stop.** Tell the user which credentials leaked (masked preview, rule, location) and that they must be rotated at the issuer and marked rotated in ShipGate. Do not deploy, merge, or retry with a workaround. |
    | `BLOCKED_DEPENDENCY` | **Stop.** List the blocking work items. Shipping waits until they are done or unlinked. |
-   | `NEEDS_SIGNOFF` | Call `request-release-gate` with `issueKey`, the matching `scope` and a short `ttlMinutes` (default 60). Tell the user a project admin must approve it in the ShipGate panel on the work item. **Stop** until they confirm approval, then go back to step 2. |
+   | `NEEDS_SIGNOFF` | Call `request-release-gate` with `issueKey`, the matching `scope` and, if the user asked for one, a `ttlMinutes` (otherwise the project's policy sets it). Tell the user a project admin must approve it in the ShipGate panel on the work item. **Stop** until they confirm approval, then go back to step 2. |
    | `SHIP_READY` | Continue to step 4. |
 
 4. **Consume the gate at the last moment**: right before the irreversible command, call `consume-release-gate` with `issueKey` and the active `gateId` from the evaluation (or the `receipt` the user gives you).

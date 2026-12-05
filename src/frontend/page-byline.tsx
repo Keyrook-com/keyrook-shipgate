@@ -2,9 +2,20 @@
  * Confluence byline popup: a live secret scan of the page being viewed.
  */
 import React from 'react';
-import ForgeReconciler, { Button, Code, DynamicTable, Inline, SectionMessage, Stack, Text } from '@forge/react';
+import ForgeReconciler, { Button, Code, DynamicTable, Inline, SectionMessage, Stack, Text, Tooltip } from '@forge/react';
 import type { StoredFinding } from '../core/findings';
-import { FindingStatus, LoadError, Loading, MASKED_NOTE, SeverityLozenge, call, relativeTime, useMutation, useResolverData } from './shared';
+import {
+  FindingStatus,
+  LoadError,
+  Loading,
+  MASKED_NOTE,
+  RotationSteps,
+  SeverityLozenge,
+  call,
+  relativeTime,
+  useMutation,
+  useResolverData,
+} from './shared';
 
 interface PageState {
   pageId: string;
@@ -55,7 +66,17 @@ function PageByline() {
             key: f.id,
             cells: [
               { key: 'severity', content: <SeverityLozenge severity={f.severity} /> },
-              { key: 'rule', content: f.ruleName },
+              {
+                key: 'rule',
+                content:
+                  f.status === 'OPEN' && f.remediation ? (
+                    <Tooltip content={f.remediation}>
+                      <Text>{f.ruleName}</Text>
+                    </Tooltip>
+                  ) : (
+                    f.ruleName
+                  ),
+              },
               { key: 'value', content: <Code>{f.maskedPreview}</Code> },
               { key: 'line', content: String(f.line) },
               { key: 'status', content: <FindingStatus finding={f} /> },
@@ -75,6 +96,7 @@ function PageByline() {
           rowsPerPage={8}
         />
       ) : null}
+      <RotationSteps findings={data.findings} />
 
       {error ? <LoadError message={error} /> : null}
       <Inline spread="space-between" alignBlock="center">

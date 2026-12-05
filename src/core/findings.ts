@@ -7,6 +7,9 @@ import type { SecretFinding } from './secret-scanner';
 
 export type FindingStatus = 'OPEN' | 'ROTATED';
 
+/** The step that follows every detector's provider-specific remediation. */
+export const ROTATE_STEP = 'After rotating, mark the finding rotated in ShipGate and remove the value from the ticket or page history.';
+
 export interface StoredFinding extends SecretFinding {
   status: FindingStatus;
   firstSeenAt: number;

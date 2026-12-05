@@ -1,7 +1,8 @@
 /**
  * The only personal data ShipGate stores is Atlassian account IDs: who rotated
- * a secret, who requested, approved, used or revoked a gate, and who acted in
- * the audit trail. Atlassian's personal data reporting API says which of those
+ * a secret, who requested, approved, used or revoked a gate, who last changed a
+ * project's policy, and who acted in the audit trail (including who denied a
+ * gate request). Atlassian's personal data reporting API says which of those
  * accounts were closed; this module finds the IDs in each kind of stored record
  * and erases the closed ones.
  *
@@ -17,6 +18,7 @@
 import type { AuditEvent } from './audit';
 import type { StoredFinding } from './findings';
 import type { GateRecord, PendingGate } from './gate-engine';
+import type { StoredProjectPolicy } from './policy';
 
 export const ERASED_ACCOUNT = 'erased-account';
 /** Actor names the app uses for automated events. They are not account IDs. */
@@ -27,7 +29,7 @@ export const isAccountId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value !== ERASED_ACCOUNT && !AUTOMATED_ACTORS.has(value);
 
 /** Stored record shapes that can hold an account ID. */
-export type RecordKind = 'scan' | 'pending' | 'gate' | 'gateUse' | 'audit';
+export type RecordKind = 'scan' | 'pending' | 'gate' | 'gateUse' | 'audit' | 'policy';
 
 export interface AccountRef {
   accountId: string;
@@ -81,6 +83,11 @@ export function accountRefs(kind: RecordKind, value: unknown): AccountRef[] {
       ref(e.actor, e.at, out);
       break;
     }
+    case 'policy': {
+      const p = value as StoredProjectPolicy;
+      ref(p.updatedBy, p.updatedAt, out);
+      break;
+    }
   }
   return out;
 }
@@ -128,6 +135,10 @@ export function eraseAccounts(kind: RecordKind, value: unknown, closed: Readonly
     case 'audit': {
       const e = value as AuditEvent;
       return closed.has(e.actor) ? { value: { ...e, actor: ERASED_ACCOUNT, erasedAt: now }, revokedGate: false } : null;
+    }
+    case 'policy': {
+      const p = value as StoredProjectPolicy;
+      return closed.has(p.updatedBy) ? { value: { ...p, updatedBy: ERASED_ACCOUNT }, revokedGate: false } : null;
     }
   }
 }

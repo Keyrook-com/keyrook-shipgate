@@ -1,0 +1,99 @@
+/**
+ * Per-project release policy. Project admins tune a few settings in the
+ * project page; everything else in the scoring stays fixed so verdicts remain
+ * comparable across projects. An untouched project behaves exactly like the
+ * built-in defaults.
+ */
+import { DEFAULT_POLICY, type ShipPolicy } from './context-engine';
+
+export const MIN_SHIP_SCORE_OPTIONS = [60, 70, 80, 90] as const;
+export const DEFAULT_TTL_OPTIONS = [15, 60, 120, 240] as const;
+export const DEFAULT_USES_OPTIONS = [1, 3, 5] as const;
+
+/** The choices the project page offers. Sent to the UI so it never imports scoring code. */
+export const POLICY_OPTIONS = Object.freeze({
+  minShipScore: MIN_SHIP_SCORE_OPTIONS,
+  defaultTtlMinutes: DEFAULT_TTL_OPTIONS,
+  defaultMaxUses: DEFAULT_USES_OPTIONS,
+});
+
+export type MinShipScore = (typeof MIN_SHIP_SCORE_OPTIONS)[number];
+export type DefaultTtlMinutes = (typeof DEFAULT_TTL_OPTIONS)[number];
+export type DefaultMaxUses = (typeof DEFAULT_USES_OPTIONS)[number];
+
+export interface ProjectPolicy {
+  /** Lowest Ship Confidence that still earns a "Ship ready" verdict once a gate is approved. */
+  minShipScore: MinShipScore;
+  /** When false, a work item without a linked runbook or ADR loses no points. */
+  requireRunbook: boolean;
+  /** Lifetime of a requested gate when the requester does not set one. */
+  defaultTtlMinutes: DefaultTtlMinutes;
+  /** Uses of a requested gate when the requester does not set them. */
+  defaultMaxUses: DefaultMaxUses;
+}
+
+/** What is stored at `policy:<PROJECT>`. `updatedBy` is an account ID, so the personal data sweep covers it. */
+export interface StoredProjectPolicy extends ProjectPolicy {
+  projectKey: string;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export const DEFAULT_PROJECT_POLICY: Readonly<ProjectPolicy> = Object.freeze({
+  minShipScore: DEFAULT_POLICY.shipThreshold as MinShipScore,
+  requireRunbook: true,
+  defaultTtlMinutes: 60,
+  defaultMaxUses: 1,
+});
+
+const oneOf = <T extends number>(options: readonly T[], value: unknown): value is T =>
+  typeof value === 'number' && (options as readonly number[]).includes(value);
+
+const POLICY_FIELDS = ['minShipScore', 'requireRunbook', 'defaultTtlMinutes', 'defaultMaxUses'] as const;
+
+/** Strict validation for a save: every field must be present and one of the offered values. */
+export function validateProjectPolicy(input: unknown): { ok: true; value: ProjectPolicy } | { ok: false; errors: string[] } {
+  const source = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
+  const errors: string[] = [];
+  if (!oneOf(MIN_SHIP_SCORE_OPTIONS, source.minShipScore)) errors.push(`minShipScore must be one of ${MIN_SHIP_SCORE_OPTIONS.join(', ')}`);
+  if (typeof source.requireRunbook !== 'boolean') errors.push('requireRunbook must be true or false');
+  if (!oneOf(DEFAULT_TTL_OPTIONS, source.defaultTtlMinutes)) errors.push(`defaultTtlMinutes must be one of ${DEFAULT_TTL_OPTIONS.join(', ')}`);
+  if (!oneOf(DEFAULT_USES_OPTIONS, source.defaultMaxUses)) errors.push(`defaultMaxUses must be one of ${DEFAULT_USES_OPTIONS.join(', ')}`);
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: {
+      minShipScore: source.minShipScore as MinShipScore,
+      requireRunbook: source.requireRunbook as boolean,
+      defaultTtlMinutes: source.defaultTtlMinutes as DefaultTtlMinutes,
+      defaultMaxUses: source.defaultMaxUses as DefaultMaxUses,
+    },
+  };
+}
+
+/** Lenient read of a stored record: any missing or unknown field falls back to its default. */
+export function normalizeProjectPolicy(stored: unknown): ProjectPolicy {
+  const source = (typeof stored === 'object' && stored !== null ? stored : {}) as Record<string, unknown>;
+  return {
+    minShipScore: oneOf(MIN_SHIP_SCORE_OPTIONS, source.minShipScore) ? source.minShipScore : DEFAULT_PROJECT_POLICY.minShipScore,
+    requireRunbook: typeof source.requireRunbook === 'boolean' ? source.requireRunbook : DEFAULT_PROJECT_POLICY.requireRunbook,
+    defaultTtlMinutes: oneOf(DEFAULT_TTL_OPTIONS, source.defaultTtlMinutes) ? source.defaultTtlMinutes : DEFAULT_PROJECT_POLICY.defaultTtlMinutes,
+    defaultMaxUses: oneOf(DEFAULT_USES_OPTIONS, source.defaultMaxUses) ? source.defaultMaxUses : DEFAULT_PROJECT_POLICY.defaultMaxUses,
+  };
+}
+
+/** The scoring policy for a project: the built-in weights with the project's threshold and runbook rule. */
+export function toShipPolicy(policy: ProjectPolicy, base: ShipPolicy = DEFAULT_POLICY): ShipPolicy {
+  return {
+    ...base,
+    shipThreshold: policy.minShipScore,
+    missingDocPenalty: policy.requireRunbook ? base.missingDocPenalty : 0,
+  };
+}
+
+const show = (value: boolean | number) => (typeof value === 'boolean' ? (value ? 'on' : 'off') : String(value));
+
+/** Human-readable list of changed fields, for the audit trail. Empty when nothing changed. */
+export function policyChanges(before: ProjectPolicy, after: ProjectPolicy): string[] {
+  return POLICY_FIELDS.filter((field) => before[field] !== after[field]).map((field) => `${field} ${show(before[field])} → ${show(after[field])}`);
+}

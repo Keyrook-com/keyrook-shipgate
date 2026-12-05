@@ -16,6 +16,8 @@ export type AuditType =
   | 'GATE_CONSUMED'
   | 'GATE_REJECTED'
   | 'GATE_REVOKED'
+  | 'GATE_DENIED'
+  | 'POLICY_UPDATED'
   | 'ACCOUNT_DATA_ERASED';
 
 export type AuditDetail = Record<string, string | number | boolean | null>;

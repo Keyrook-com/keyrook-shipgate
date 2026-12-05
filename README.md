@@ -36,6 +36,7 @@ ShipGate puts a gate where that context lives:
 - Scans automatically when a work item is created, updated or commented on, and when a Confluence page is created or updated. A work item with an open high-severity finding gets the label `shipgate-secret-alert`.
 - Stores **keyed fingerprints and masked previews only** (`ghp_****2O4o`). A raw secret is never stored, logged or returned, not even to admins.
 - Removing a value from the text does not un-leak it. A finding closes only when someone marks it **rotated**, and that action is audited.
+- Every finding comes with the provider-specific way to rotate it, for example AWS IAM → Users → Security credentials (`aws iam delete-access-key`) or GitHub → Settings → Developer settings → Personal access tokens. People see it in the panel and the Confluence byline; agents get it as `howToFix`.
 
 ### Ship Confidence
 
@@ -51,29 +52,33 @@ A deterministic 0–100 score with a factor breakdown and one of four verdicts: 
 | No accountable assignee | −10 |
 | No human sign-off (no active gate) | −10 |
 
-The verdict follows fixed rules, in order: any open critical or high secret gives `BLOCKED_SECRETS`; an unresolved blocker gives `BLOCKED_DEPENDENCY`; no active gate, or a score below 70, gives `NEEDS_SIGNOFF`; otherwise `SHIP_READY`.
+The verdict follows fixed rules, in order: any open critical or high secret gives `BLOCKED_SECRETS`; an unresolved blocker gives `BLOCKED_DEPENDENCY`; no active gate, or a score below the project's minimum (70 by default), gives `NEEDS_SIGNOFF`; otherwise `SHIP_READY`.
+
+**Per-project policy.** In the project page's **Policy** tab, project admins choose the minimum Ship Confidence (60, 70, 80 or 90), whether a linked runbook is required, and the default lifetime and uses of requested gates. The weights stay the same everywhere, so verdicts remain comparable across projects. An untouched project uses the defaults above, and every change is recorded in the audit trail.
 
 Linked docs come from Jira remote links and issue links. ShipGate enriches them through the **Teamwork Graph**: Confluence page owners (`confluencePageOwners`) and pull requests linked to the work item (`jiraWorkItemLinkedExternalPullRequests`). When the graph is not available, for example on a fresh or restricted site, ShipGate degrades gracefully to Jira and Confluence REST data and labels the source next to the score. The score never depends on a single data path.
 
 ### Human-approved release gates
 
 - A gate covers one work item, one scope (`staging-deploy`, `prod-release` or `agent-pr-merge`), a lifetime of 5–1440 minutes and 1–10 uses.
-- Only a **project admin** can approve a gate, in the ShipGate panel. Rovo agents and MCP clients can **request** one, and the request grants nothing until a human approves it.
+- Only a **project admin** can approve a gate, in the ShipGate panel. Rovo agents and MCP clients can **request** one, and the request grants nothing until a human approves it. Admins can also **deny** a request with a reason; it is removed and can never be approved.
+- The project page lists every request waiting for approval across the project, with a banner when any are open.
 - Approval signs the gate's claims with HMAC-SHA256. The claims include a hash of the risk context the lead saw. Verification fails closed on a bad signature, revocation, expiry, exhausted uses, or **context drift** (a new secret or blocker after approval).
 - Pipelines that are not connected to Atlassian can use the signed receipt (`sg1.…`) shown once at approval.
+- **Live verification in Jira:** click **Check** on any gate, or paste a receipt, and ShipGate verifies it against the live work item without using it. The result lists each step in the order it runs (signature, revocation, binding, expiry, uses, risk context), so you can watch a gate fail closed with `DRIFT_DETECTED` the moment a secret is pasted after approval, or an edited receipt fail with `INVALID_SIGNATURE`.
 - **Kill switch:** the approver or a project admin can revoke a gate with a reason, and every later check fails immediately.
 
 ### Tamper-evident audit trail
 
-Every detection, rotation, gate request, approval, verification, use, rejection and revocation is chained by SHA-256 hash to the event before it. The project page re-verifies the chain and shows "Audit chain verified", or flags the break.
+Every detection, rotation, gate request, approval, denial, verification, use, rejection, revocation and policy change is chained by SHA-256 hash to the event before it. The project page re-verifies the chain and shows "Audit chain verified", or flags the break.
 
 ## Where it shows up
 
 | Surface | Forge module | What you get |
 |---|---|---|
-| Jira work item | `jira:issuePanel` | Score and verdict, masked findings with **Mark rotated**, release gates (request, approve, receipt, revoke), and "Why this score". |
-| Jira project | `jira:projectPage` | Hygiene score, open secrets by severity, riskiest work items, recent findings, gates, audit trail, **Create demo work item** and **Scan recent work items**. |
-| Confluence page | `confluence:contentBylineItem` | One-click scan of the page in a byline popup, with **Mark rotated**. |
+| Jira work item | `jira:issuePanel` | Score and verdict, masked findings with **Mark rotated** and how to rotate each one, release gates (request, approve, deny, check, verify a receipt, revoke), and "Why this score". |
+| Jira project | `jira:projectPage` | Hygiene score, open secrets by severity, riskiest work items, recent findings, the queue of requests waiting for approval, gates, audit trail, **Policy**, **MCP & agents** setup, **Create demo work item** and **Scan recent work items**. |
+| Confluence page | `confluence:contentBylineItem` | One-click scan of the page in a byline popup, with **Mark rotated** and how to rotate each finding. |
 | Rovo | `rovo:agent` **ShipGate Guardian** + `rovo:skill` **shipgate-preflight** + 7 `action`s | "Is this work item safe to ship right now?" The agent always calls the evaluation; it never guesses and never approves. |
 | Any MCP client | `rovo:mcp` | The same 7 tools for Claude Code, Cursor, Kiro and other agents. |
 | Your coding agent | [`skills/shipgate-preflight/SKILL.md`](skills/shipgate-preflight/SKILL.md) (MIT) | An open-source skill that makes an agent run the preflight before every deploy or merge. |
@@ -92,10 +97,12 @@ ShipGate needs Jira and works with Confluence. It is one installation that cover
 4. Open the new work item, then **View app actions → ShipGate**. You should see **5/100, Blocked: leaked secrets**, three masked findings, and the label `shipgate-secret-alert`.
 5. Click **Mark rotated** on each finding. The score goes to **75/100, Needs sign-off**.
 6. Open **Release gates**, keep *Staging deploy*, and click **Approve gate**. The receipt modal appears once and the score goes to **85/100, Ship ready**.
-7. Ask Rovo: open **Ask Rovo**, switch the agent to **ShipGate Guardian**, and ask *"Is this work item safe to ship right now?"*
-8. Click **Revoke** on the gate and enter a reason. Then open the project's **ShipGate → Audit trail** tab: the events are listed and the chain is verified.
-9. In Confluence, open any page and click **ShipGate** in the byline to scan it.
-10. When you are done, delete the demo work item.
+7. Click **Check** on the gate. All six verification steps pass, and the gate keeps all its uses.
+8. Ask Rovo: open **Ask Rovo**, switch the agent to **ShipGate Guardian**, and ask *"Is this work item safe to ship right now?"*
+9. Add a comment with the made-up value `SMOKE_TEST_TOKEN=Rk7mQ2vX9pL4tW8z`, then click **Check** on the gate again. It now fails closed with **DRIFT_DETECTED**: the signature is still genuine, but a new secret appeared after approval.
+10. Click **Revoke** on the gate and enter a reason. Then open the project's **ShipGate → Audit trail** tab: the events are listed and the chain is verified. The **Policy** and **MCP & agents** tabs are on the same page.
+11. In Confluence, open any page and click **ShipGate** in the byline to scan it.
+12. When you are done, delete the demo work item.
 
 ## Connect a coding agent over MCP
 
@@ -111,6 +118,8 @@ ShipGate needs Jira and works with Confluence. It is one installation that cover
 3. **Install the skill:** copy [`skills/shipgate-preflight/`](skills/shipgate-preflight) into your agent's skills folder, for example `~/.claude/skills/`. The agent then runs the preflight before deploys and merges.
 
 Tool names can carry an environment suffix, for example `evaluate-release-readiness_development` in a development install. The skill refers to tools by their base names.
+
+The project page's **MCP & agents** tab shows the same setup with copy-ready commands, and the seven tools with what each one is allowed to do. Approval is deliberately not among them.
 
 ## How it works
 
@@ -134,7 +143,7 @@ flowchart LR
 
 | Path | Responsibility |
 |---|---|
-| `src/core/` | Pure, fully tested engines: secret scanner and detectors, Ship Confidence, gate engine (HMAC claims, receipts, verdicts), audit hash chain, text extraction (ADF and storage format). |
+| `src/core/` | Pure, fully tested engines: secret scanner and detectors with remediation, Ship Confidence, project policy, gate engine (HMAC claims, receipts, verdicts, check steps), audit hash chain, personal data erasure, text extraction (ADF and storage format). |
 | `src/services/` | Forge adapters: Jira, Confluence and Teamwork Graph calls, KVS storage, and the use cases that combine them. |
 | `src/actions/`, `src/resolvers/`, `src/triggers/` | Entry points for Rovo and MCP actions, UI Kit resolvers, and product events. |
 | `src/frontend/` | UI Kit (`render: native`) surfaces. |
@@ -159,7 +168,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs the typecheck and the tests (156 tests).
+`npm run check` runs the typecheck and the tests (184 tests).
 
 ```bash
 forge lint

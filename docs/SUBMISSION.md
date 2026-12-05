@@ -28,10 +28,10 @@ A public code repository is **not** required by the rules. ShipGate's is public 
 
 | Criterion | Where ShipGate earns it |
 |---|---|
-| Technological implementation: genuine, non-trivial, not a single hard-coded path | 32 detectors, deterministic scoring, HMAC-signed gates with drift detection, hash-chained audit, 156 tests, live triggers on any work item or page |
-| Design: complete, coherent product | Same verdict and language across the issue panel, project page, Confluence byline, Rovo agent and MCP tools |
+| Technological implementation: genuine, non-trivial, not a single hard-coded path | 32 detectors with provider-specific remediation, deterministic scoring with per-project policy, HMAC-signed gates with drift detection and step-by-step live verification, hash-chained audit, 184 tests, live triggers on any work item or page |
+| Design: complete, coherent product | Same verdict and language across the issue panel, project page, Confluence byline, Rovo agent and MCP tools. The project page is a command center: approval queue with deny, Policy tab, and an in-app MCP & agents setup tab |
 | Potential impact: real problem for a real audience | Secrets in Jira and Confluence become AI-readable context, and AI agents can now merge and deploy. ShipGate puts a human-approved gate in that path. |
-| Innovation | A release gate that is bound to the organisational context and verified by agents over MCP, plus an open-source skill that makes any coding agent ask before it ships |
+| Innovation | A release gate that is bound to the organisational context and verified by agents over MCP, plus an open-source skill that makes any coding agent ask before it ships. Anyone can watch a signed gate fail closed in Jira: paste a secret after approval and **Check** shows `DRIFT_DETECTED` step by step |
 | Presentation | Video script in section 6 shows the full loop in under 5 minutes |
 
 ## 3. Checklist (in order)
@@ -44,7 +44,7 @@ Steps marked **🔒 approval** are irreversible or public. They need an explicit
    2. Restore the commented `app.rovo` block in `manifest.yml`. The CLI 14.2 currently installed rejects it. `app.rovo` becomes mandatory for `rovo:mcp` and `rovo:skill` apps on **January 5, 2027**, the first day of judging.
    3. Run `forge lint` and `npm run check`.
 3. **🔒 approval: Deploy to production and turn on sharing.**
-   1. `forge deploy -e production`. **Done on 2026-12-04**: first 2.0.0, then **3.0.0** with personal data reporting (`report:personal-data`, `--approve MAJOR_VERSION_RULE`). Lint is clean, 156 tests pass, and `forge eligibility` says 3.0.0 qualifies for Runs on Atlassian. There is no production installation yet, so nobody had to approve an upgrade. Add any further scopes **before** sharing the link: a scope added after judges install makes every site approve an upgrade.
+   1. `forge deploy -e production`. **Done on 2026-12-04**: first 2.0.0, then **3.0.0** with personal data reporting (`report:personal-data`, `--approve MAJOR_VERSION_RULE`). Lint is clean, 156 tests pass, and `forge eligibility` says 3.0.0 qualifies for Runs on Atlassian. **Development 3.3.0 (2026-12-05)** adds gate denial, live gate checks, the per-project policy, the MCP & agents tab and remediation guidance, with no new scopes (a minor version, still eligible for Runs on Atlassian; 184 tests). 🔒 Production needs a redeploy for these, after approval. There is no production installation yet, so nobody had to approve an upgrade. Add any further scopes **before** sharing the link: a scope added after judges install makes every site approve an upgrade.
    2. In the developer console, under the app's **Distribution**, select **Edit** and choose **Sharing with anyone** (judges use their own sites). Copy the **installation link**.
       The form shows the app owner and asks for: Company/Department, Customer support contact (an email or URL), Privacy policy, Terms of service, and the required **"Does your app store personal data?"**. The console's rule for that question: select "Yes" if you store personal data associated with user references, such as an accountId, or cache data for longer than 24 hours. ShipGate keeps approver, revoker and audit-actor account IDs in Forge storage with no time limit, so the honest answer is **Yes**. It reports them through Atlassian's personal data reporting API and erases closed accounts (see PRIVACY.md). The owner makes this declaration.
       The install page shows these details to whoever installs the app. Values to enter:
@@ -56,7 +56,7 @@ Steps marked **🔒 approval** are irreversible or public. They need an explicit
       - Does your app store personal data?: **Yes**
       - Atlassian apps for the link: Jira (required), with Confluence as the optional connected app
    3. Put the link in the README ("Try it as a judge") and in the Devpost form.
-4. **Test the installation link on a clean site**, not the development site. Follow the README judge steps 1–10 exactly. Check that the Confluence byline works after adding Confluence. Check whether MCP tool names carry a suffix in production, and update the README if they do. Run the video's agent flow once over MCP: request → approve in Jira → `consume-release-gate` returns `allowed: true`. So far only evaluation and verification have been tested over MCP.
+4. **Test the installation link on a clean site**, not the development site. Follow the README judge steps 1–12 exactly. Check that the Confluence byline works after adding Confluence. Check whether MCP tool names carry a suffix in production, and update the README if they do. Run the video's agent flow once over MCP: request → approve in Jira → `consume-release-gate` returns `allowed: true`. So far only evaluation and verification have been tested over MCP.
 5. **Teamwork Graph:** check whether graph queries succeed on the clean site. If they do, the "Why this score" tab shows `twg` as the source. Record the result in `PLATFORM_NOTES.md` and in the TWG write-up.
 6. **Record the video** (section 6). Upload it to YouTube as **Public**. Use no copyrighted music.
 7. **Marketplace bonus: skipped** (decided 2026-12-05, option (b) in section 7). Production stays shareable by installation link.
@@ -84,7 +84,9 @@ Teams paste credentials into Jira and Confluence to "unblock the pipeline". That
 
 ShipGate scans Jira work items, comments and Confluence pages as they change, using 32 detectors. It stores only masked previews and keyed fingerprints. It turns each work item's context into a deterministic Ship Confidence score from 0 to 100 with a visible reason for every point lost: leaked secrets, unresolved blockers, missing or stale runbooks, docs without owners, no assignee, and no sign-off.
 
-A project admin approves a time-boxed release gate for one scope: staging deploy, production release, or merge of an agent-written PR. The gate is HMAC-signed and bound to the context the lead saw. It stops working on its own if a new secret or blocker appears, and the lead can revoke it with a reason. The Rovo agent **ShipGate Guardian** and any MCP client (tested with Claude Code) can evaluate work items, request gates, and verify or use a gate right before shipping. They can never approve one. Every decision goes into a hash-chained audit trail.
+A project admin approves a time-boxed release gate for one scope: staging deploy, production release, or merge of an agent-written PR. The gate is HMAC-signed and bound to the context the lead saw. It stops working on its own if a new secret or blocker appears, and the lead can revoke it with a reason. Admins can deny a request an agent filed, and anyone can **Check** a gate or paste a receipt to see each verification step against the live work item. The Rovo agent **ShipGate Guardian** and any MCP client (tested with Claude Code) can evaluate work items, request gates, and verify or use a gate right before shipping. They can never approve one. Every decision goes into a hash-chained audit trail.
+
+Each project can tune its policy: the minimum score for "Ship ready", whether a runbook is required, and the default lifetime and uses of requested gates. Every finding comes with the provider-specific way to rotate it, for people in the UI and for agents as `howToFix`.
 
 **How we built it**
 
@@ -93,7 +95,7 @@ A project admin approves a time-boxed release gate for one scope: staging deploy
 - A `rovo:agent`, a `rovo:skill` and seven `action`s, exposed to external agents through `rovo:mcp`.
 - Forge KVS for state, and Forge secret storage for a per-installation master key. Fingerprint and signing keys are derived from it.
 - Teamwork Graph curated queries for page owners and linked pull requests, with graceful degradation to Jira and Confluence REST.
-- The core engines (scanner, scoring, gates, audit) are pure TypeScript with 156 tests. The same `skills/shipgate-preflight` folder is both the Forge skill and an open-source skill for Claude Code, Cursor and Kiro.
+- The core engines (scanner, scoring, policy, gates, audit, personal data erasure) are pure TypeScript with 184 tests. The same `skills/shipgate-preflight` folder is both the Forge skill and an open-source skill for Claude Code, Cursor and Kiro.
 
 **Challenges we ran into**
 
@@ -104,7 +106,8 @@ A project admin approves a time-boxed release gate for one scope: staging deploy
 **Accomplishments that we're proud of**
 
 - A complete loop that works live: leak → blocked → rotate → request → human approval → agent verifies → revoke → verified audit chain.
-- Agents can ask for permission to ship but structurally cannot grant it.
+- Agents can ask for permission to ship but structurally cannot grant it, and admins can turn a request down in one click.
+- Gate verification is visible: the panel shows each check in the order it runs, so a judge can watch a gate fail closed the moment a secret is pasted.
 - No raw secret is ever stored, and the app makes no external calls.
 
 **What we learned**
@@ -137,7 +140,7 @@ It reads Jira and Confluence through Forge's product APIs and queries the Teamwo
 
 ### Testing instructions for judges
 
-Link the README section "Try it as a judge" and paste its ten steps. Add the installation link at the top.
+Link the README section "Try it as a judge" and paste its twelve steps. Add the installation link at the top.
 
 ### Links ("Try it out")
 
@@ -149,7 +152,7 @@ Link the README section "Try it as a judge" and paste its ten steps. Add the ins
 
 **Focus (decided 2026-12-05): Best app with Atlassian MCP**, alongside the main category **Apps for Software Teams**. The Marketplace bonus is not entered (section 7). One submission can win only one bonus prize; the Rovo and Teamwork Graph write-ups below are optional extra selections.
 
-**Best app with Atlassian MCP.** ShipGate exposes all seven of its tools through `rovo:mcp`. The public repository ships an open-source `SKILL.md` (MIT, https://github.com/Keyrook-com/keyrook-shipgate/tree/main/skills/shipgate-preflight) that turns those tools into a release preflight for third-party agents. Before a deploy or merge, the agent evaluates the work item, stops on leaked secrets or blockers, requests a gate when sign-off is missing, and uses the gate only at the last moment, proceeding only when `allowed` is true. We tested this end to end from Claude Code: OAuth consent, tool discovery, evaluation, and verification of a gate approved in the Jira panel.
+**Best app with Atlassian MCP.** ShipGate exposes all seven of its tools through `rovo:mcp`. The public repository ships an open-source `SKILL.md` (MIT, https://github.com/Keyrook-com/keyrook-shipgate/tree/main/skills/shipgate-preflight) that turns those tools into a release preflight for third-party agents. Before a deploy or merge, the agent evaluates the work item, stops on leaked secrets or blockers, requests a gate when sign-off is missing, and uses the gate only at the last moment, proceeding only when `allowed` is true. We tested this end to end from Claude Code: OAuth consent, tool discovery, evaluation, and verification of a gate approved in the Jira panel. Inside Jira, the project page's **MCP & agents** tab gives copy-ready setup for Claude Code, Cursor and Kiro and lists the seven tools with what each may do; approval is deliberately not a tool. Agent requests follow the project's policy defaults, admins can deny them with a reason, and every leaked credential comes back with a provider-specific `howToFix` the agent can relay.
 
 **Best Agents (Rovo).** ShipGate Guardian is a `rovo:agent` with conversation starters, a `rovo:skill` (`shipgate-preflight`) and seven reusable `action`s that other agents can invoke as tools. Its prompt requires it to call the evaluation before answering any "safe to ship?" question and forbids it from approving gates. Identity always comes from the Forge context, never from LLM-filled inputs.
 

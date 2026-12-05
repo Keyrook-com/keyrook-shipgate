@@ -2,6 +2,7 @@
  * Shapes service results for Rovo / MCP consumers: compact, masked, and with
  * explicit next steps so an agent can act without guessing.
  */
+import { ROTATE_STEP } from '../core/findings';
 import type { Evaluation } from './shipgate';
 import { ShipGateError } from './shipgate';
 import { AtlassianError } from './atlassian';
@@ -55,7 +56,9 @@ export function evaluationForAgents(evaluation: Evaluation) {
         maskedPreview: f.maskedPreview,
         where: LOCATION_LABEL[f.location.kind] ?? f.location.kind,
         firstSeen: new Date(f.firstSeenAt).toISOString(),
+        howToFix: f.remediation,
       })),
+      afterRotating: ROTATE_STEP,
       note: 'Values are masked; ShipGate never stores or returns raw secrets.',
     },
     blockers: evaluation.assessment.counts.unresolvedBlockers,

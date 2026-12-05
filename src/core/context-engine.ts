@@ -142,12 +142,15 @@ export function assessRelease(context: ReleaseContext, policy: ShipPolicy = DEFA
 
   const docs = context.signals.linkedDocs;
   if (docs.length === 0) {
-    factors.push({
-      id: 'docs-missing',
-      label: 'No linked runbook or ADR',
-      delta: -policy.missingDocPenalty,
-      detail: 'Link the Confluence runbook or decision record that covers this change',
-    });
+    // A project policy can turn the runbook rule off (penalty 0); then a missing runbook is not a factor at all.
+    if (policy.missingDocPenalty > 0) {
+      factors.push({
+        id: 'docs-missing',
+        label: 'No linked runbook or ADR',
+        delta: -policy.missingDocPenalty,
+        detail: 'Link the Confluence runbook or decision record that covers this change',
+      });
+    }
   } else {
     const stale = docs.filter((d) => {
       const updated = d.lastUpdated ? Date.parse(d.lastUpdated) : Number.NaN;

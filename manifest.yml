@@ -136,12 +136,12 @@ modules:
           title: Time to live (minutes)
           type: integer
           required: false
-          description: How long the gate stays valid after approval, 5 to 1440 minutes. Default 60.
+          description: How long the gate stays valid after approval, 5 to 1440 minutes. Omit it to use the project's ShipGate policy (60 by default).
         maxUses:
           title: Maximum uses
           type: integer
           required: false
-          description: How many deploys or merges the gate allows, 1 to 10. Default 1.
+          description: How many deploys or merges the gate allows, 1 to 10. Omit it to use the project's ShipGate policy (1 by default).
     - key: verify-release-gate
       name: Verify a release gate
       function: verify-gate-fn

@@ -15,7 +15,8 @@ vi.mock('@forge/kvs', async () => {
   return { kvs: fakes.fakeKvs, WhereConditions: fakes.WhereConditions };
 });
 
-const { approveGate, checkGate, evaluate, handleIssueEvent, markFindingRotated, projectOverview, requestGate } = await import('../src/services/shipgate');
+const { approveGate, checkGate, denyGateRequest, evaluate, handleIssueEvent, markFindingRotated, projectOverview, requestGate, saveProjectPolicy } =
+  await import('../src/services/shipgate');
 const { REPORT_CYCLE_MS, auditScopeOfKey, runPersonalDataReport } = await import('../src/services/privacy');
 const { verifyAuditChain } = await import('../src/core/audit');
 const { APPROVER_CLOSED_REASON } = await import('../src/core/personal-data');
@@ -37,7 +38,10 @@ const auditEvents = (scope: string) =>
     .map(([, value]) => value as Parameters<typeof verifyAuditChain>[0][number])
     .sort((a, b) => a.seq - b.seq);
 
-/** A leak rotated by the lead, a gate requested by the dev and approved by the lead, then used once. */
+/**
+ * A leak rotated by the lead, a gate requested by the dev and approved by the lead, then used once.
+ * The lead also denies a second request and changes the project policy, so every place an account ID is stored is covered.
+ */
 async function seedHistory(): Promise<string> {
   fakeSite.addIssue({ key: 'SHIP-7', description: adf(`stripe sk_live_${r(32)}`) });
   fakeSite.linkPage('SHIP-7', { id: '501', title: 'Runbook', ownerId: 'acc-lead', createdAt: '2026-12-01T00:00:00Z', storage: '<p>Steps</p>' });
@@ -47,6 +51,9 @@ async function seedHistory(): Promise<string> {
   const requested = await requestGate({ issueKey: 'SHIP-7', scope: 'prod-release', ttlMinutes: 30, maxUses: 2 }, DEV, T0 + 3);
   const approval = await approveGate({ issueKey: 'SHIP-7', pendingGateId: requested.pending.gateId }, LEAD, T0 + 4);
   await checkGate({ issueKey: 'SHIP-7', gateId: approval.gate.gateId }, DEV, { consume: true }, T0 + 5);
+  const second = await requestGate({ issueKey: 'SHIP-7', scope: 'agent-pr-merge', ttlMinutes: 15, maxUses: 1 }, DEV, T0 + 6);
+  await denyGateRequest({ issueKey: 'SHIP-7', pendingGateId: second.pending.gateId, reason: 'not this sprint' }, LEAD, T0 + 7);
+  await saveProjectPolicy('SHIP', { minShipScore: 80, requireRunbook: true, defaultTtlMinutes: 60, defaultMaxUses: 1 }, LEAD, T0 + 8);
   return approval.gate.gateId;
 }
 
@@ -120,5 +127,6 @@ describe('personal data reporting', () => {
     expect(auditScopeOfKey('scan:issue:SHIP-7')).toBe('SHIP');
     expect(auditScopeOfKey('scan:page:501')).toBe('CONFLUENCE');
     expect(auditScopeOfKey('gateuse:abc:1')).toBeNull();
+    expect(auditScopeOfKey('policy:SHIP')).toBe('SHIP');
   });
 });

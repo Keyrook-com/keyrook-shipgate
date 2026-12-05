@@ -34,6 +34,7 @@ export interface Detector {
   readonly preview?: (masked: string, groups: MatchGroups) => string;
   /** Lower wins when two detectors claim overlapping text. */
   readonly priority: number;
+  /** One provider-specific step that revokes or rotates the credential. ROTATE_STEP (core/findings.ts) always follows it. */
   readonly remediation: string;
 }
 
@@ -53,7 +54,7 @@ function define(spec: DetectorSpec): Detector {
   return { ...rest, pattern: new RegExp(source, flags), group, priority, revealSuffix };
 }
 
-const ROTATE = 'Then click "Mark rotated" in ShipGate and remove the value from the ticket or page history.';
+
 
 function looksLikeJwt(secret: string): boolean {
   const header = secret.split('.')[0];
@@ -90,7 +91,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}((?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16})${R}`,
     prefix: /^(?:AKIA|ASIA|ABIA|ACCA)/,
     minEntropy: 2.5,
-    remediation: `Deactivate the access key in AWS IAM, create a replacement, and review CloudTrail for use of the old key. ${ROTATE}`,
+    remediation: 'Deactivate, then delete the key in AWS IAM → Users → Security credentials (`aws iam delete-access-key`), issue a replacement, and check CloudTrail for use of the old key.',
   }),
   define({
     id: 'aws-secret-access-key',
@@ -100,7 +101,7 @@ export const DETECTORS: readonly Detector[] = [
     flags: 'i',
     minEntropy: 3.5,
     revealSuffix: true,
-    remediation: `Delete the key pair in AWS IAM immediately, issue a new one through your secret manager, and audit CloudTrail. ${ROTATE}`,
+    remediation: 'Delete the key pair in AWS IAM → Users → Security credentials (`aws iam delete-access-key`), issue a new pair through your secret manager, and check CloudTrail.',
   }),
   define({
     id: 'github-pat-classic',
@@ -109,7 +110,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(ghp_[A-Za-z0-9]{36})${R}`,
     prefix: /^ghp_/,
     minEntropy: 3.0,
-    remediation: `Revoke the token at GitHub → Settings → Developer settings → Tokens, then create a fine-grained token with the least scopes. ${ROTATE}`,
+    remediation: 'Revoke it in GitHub → Settings → Developer settings → Personal access tokens, then create a fine-grained token with the least access needed.',
   }),
   define({
     id: 'github-pat-fine-grained',
@@ -118,7 +119,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59})${R}`,
     prefix: /^github_pat_/,
     minEntropy: 3.0,
-    remediation: `Revoke the token at GitHub → Settings → Developer settings → Fine-grained tokens and issue a new one. ${ROTATE}`,
+    remediation: 'Revoke it in GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens, then issue a new one.',
   }),
   define({
     id: 'github-oauth-token',
@@ -127,7 +128,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(gho_[A-Za-z0-9]{36})${R}`,
     prefix: /^gho_/,
     minEntropy: 3.0,
-    remediation: `Revoke the OAuth app authorization in GitHub and sign in again to get a fresh token. ${ROTATE}`,
+    remediation: "Revoke the app's access in GitHub → Settings → Applications → Authorized OAuth Apps, then sign in again for a fresh token.",
   }),
   define({
     id: 'github-app-token',
@@ -136,7 +137,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}((?:ghu|ghs|ghr)_[A-Za-z0-9]{36,76})${R}`,
     prefix: /^gh[usr]_/,
     minEntropy: 3.0,
-    remediation: `Regenerate the GitHub App credentials (private key / client secret) and invalidate installation tokens. ${ROTATE}`,
+    remediation: "Revoke the token through the GitHub App, and regenerate the app's private key or client secret if they may be exposed too.",
   }),
   define({
     id: 'gitlab-pat',
@@ -145,7 +146,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(glpat-[A-Za-z0-9_-]{20,80})${R}`,
     prefix: /^glpat-/,
     minEntropy: 3.0,
-    remediation: `Revoke the token in GitLab → Preferences → Access tokens and create a scoped replacement. ${ROTATE}`,
+    remediation: 'Revoke it in GitLab → User settings → Access tokens, then create a scoped replacement with an expiry date.',
   }),
   define({
     id: 'openai-api-key',
@@ -154,7 +155,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,250}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20})${R}`,
     prefix: /^sk-(?:proj-|svcacct-|admin-)?/,
     minEntropy: 3.0,
-    remediation: `Delete the key in the OpenAI dashboard → API keys, create a project-scoped key, and check usage for abuse. ${ROTATE}`,
+    remediation: 'Delete the key in the OpenAI Platform → API keys, create a project-scoped replacement, and review usage for abuse.',
   }),
   define({
     id: 'anthropic-api-key',
@@ -163,7 +164,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(sk-ant-(?:api|admin)\\d{2}-[A-Za-z0-9_-]{80,120})${R}`,
     prefix: /^sk-ant-(?:api|admin)\d{2}-/,
     minEntropy: 3.0,
-    remediation: `Disable the key in the Anthropic Console → API keys and create a new workspace-scoped key. ${ROTATE}`,
+    remediation: 'Disable and delete the key in the Anthropic Console → API keys, then create a new workspace-scoped key.',
   }),
   define({
     id: 'stripe-live-key',
@@ -172,7 +173,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}((?:sk|rk)_live_[A-Za-z0-9]{24,99})${R}`,
     prefix: /^(?:sk|rk)_live_/,
     minEntropy: 3.0,
-    remediation: `Roll the key in the Stripe Dashboard → Developers → API keys (use "Roll key" with an expiry). ${ROTATE}`,
+    remediation: 'Roll the key in the Stripe Dashboard → Developers → API keys, then update every service that uses it.',
   }),
   define({
     id: 'stripe-test-key',
@@ -181,7 +182,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(sk_test_[A-Za-z0-9]{24,99})${R}`,
     prefix: /^sk_test_/,
     minEntropy: 3.0,
-    remediation: `Roll the test key in the Stripe Dashboard; test keys still expose account metadata. ${ROTATE}`,
+    remediation: 'Roll the test key in the Stripe Dashboard → Developers → API keys; test keys still expose account data.',
   }),
   define({
     id: 'slack-token',
@@ -190,7 +191,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(xox[abposr]-[A-Za-z0-9-]{10,250}|xapp-\\d-[A-Za-z0-9-]{10,250})${R}`,
     prefix: /^(?:xox[abposr]-|xapp-)/,
     minEntropy: 3.0,
-    remediation: `Revoke the token from the Slack app's OAuth & Permissions page and reinstall the app. ${ROTATE}`,
+    remediation: "Revoke it on the Slack app's OAuth & Permissions page (or with `auth.revoke`), then reinstall the app for a new token.",
   }),
   define({
     id: 'slack-webhook',
@@ -199,7 +200,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `(https://hooks\\.slack\\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/]{20,120})`,
     prefix: /^https:\/\/hooks\.slack\.com\/(?:services|workflows|triggers)\//,
     minEntropy: 3.0,
-    remediation: `Regenerate the webhook in the Slack app's Incoming Webhooks settings. ${ROTATE}`,
+    remediation: "Remove the webhook in the Slack app's Incoming Webhooks settings and add a new one.",
   }),
   define({
     id: 'discord-webhook',
@@ -208,7 +209,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `(https://(?:ptb\\.|canary\\.)?discord(?:app)?\\.com/api/webhooks/\\d{5,30}/[A-Za-z0-9_-]{60,100})`,
     prefix: /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\//,
     minEntropy: 3.0,
-    remediation: `Delete the webhook in Discord → Server settings → Integrations and create a new one. ${ROTATE}`,
+    remediation: 'Delete the webhook in Discord → Server settings → Integrations → Webhooks and create a new one.',
   }),
   define({
     id: 'cloudflare-api-token',
@@ -217,7 +218,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `(?<![A-Za-z0-9])(?:cloudflare|cf)[A-Za-z0-9_ .-]{0,20}?(?:token|key)["']?\\s{0,4}[:=]\\s{0,4}["']?([A-Za-z0-9_-]{40})${R}`,
     flags: 'i',
     minEntropy: 3.5,
-    remediation: `Roll or delete the token in Cloudflare → My Profile → API Tokens. ${ROTATE}`,
+    remediation: 'Roll or delete the token in Cloudflare → My Profile → API Tokens, then review the account audit log.',
   }),
   define({
     id: 'atlassian-api-token',
@@ -226,7 +227,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(ATATT3[A-Za-z0-9_=-]{150,250})${R}`,
     prefix: /^ATATT3/,
     minEntropy: 3.0,
-    remediation: `Revoke the token at id.atlassian.com → Security → API tokens and create a new one with an expiry. ${ROTATE}`,
+    remediation: 'Revoke it at id.atlassian.com → Security → API tokens, then create a new token with an expiry date.',
   }),
   define({
     id: 'bitbucket-app-password',
@@ -235,7 +236,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(ATBB[A-Za-z0-9_=.-]{28,120})${R}`,
     prefix: /^ATBB/,
     minEntropy: 3.0,
-    remediation: `Revoke the app password in Bitbucket → Personal settings → App passwords. ${ROTATE}`,
+    remediation: 'Revoke it in Bitbucket → Personal settings → App passwords, or in the repository or workspace access token settings.',
   }),
   define({
     id: 'private-key',
@@ -246,7 +247,7 @@ export const DETECTORS: readonly Detector[] = [
       '(?:[\\s\\S]{1,8000}?-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----|\\s{0,4}[A-Za-z0-9+/=]{40,8000}))',
     prefix: /^-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----/,
     revealSuffix: false,
-    remediation: `Treat the key pair as compromised: revoke it everywhere it is trusted (servers, deploy keys, CAs) and generate a new pair. ${ROTATE}`,
+    remediation: 'Treat the key pair as compromised: remove the public key everywhere it is trusted (servers, deploy keys, CAs) and generate a new pair.',
   }),
   define({
     id: 'jwt',
@@ -256,7 +257,7 @@ export const DETECTORS: readonly Detector[] = [
     prefix: /^eyJ/,
     minEntropy: 3.0,
     validate: (secret) => looksLikeJwt(secret),
-    remediation: `Revoke the session or rotate the signing key if the token is long-lived; never paste bearer tokens into tickets. ${ROTATE}`,
+    remediation: 'Revoke the session or rotate the signing key if the token is long-lived; share bearer tokens through a secret manager, never a ticket.',
   }),
   define({
     id: 'database-connection-string',
@@ -270,7 +271,7 @@ export const DETECTORS: readonly Detector[] = [
     revealSuffix: false,
     validate: isRealDatabaseCredential,
     preview: (masked, groups) => `${groups[1] ?? ''}${groups[2] ?? ''}:${masked}@${groups[4] ?? ''}`,
-    remediation: `Change the database user's password, update it in your secret manager, and restrict network access to the host. ${ROTATE}`,
+    remediation: "Change the database user's password, store the new one in your secret manager, and limit network access to the host.",
   }),
   define({
     id: 'google-api-key',
@@ -279,7 +280,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(AIza[0-9A-Za-z_-]{35})${R}`,
     prefix: /^AIza/,
     minEntropy: 3.0,
-    remediation: `Delete or restrict the key in Google Cloud Console → APIs & Services → Credentials. ${ROTATE}`,
+    remediation: 'Delete or regenerate the key in Google Cloud Console → APIs & Services → Credentials, and add API and application restrictions.',
   }),
   define({
     id: 'google-oauth-client-secret',
@@ -288,7 +289,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(GOCSPX-[A-Za-z0-9_-]{28})${R}`,
     prefix: /^GOCSPX-/,
     minEntropy: 3.0,
-    remediation: `Reset the client secret in Google Cloud Console → Credentials → OAuth client. ${ROTATE}`,
+    remediation: 'Add a new client secret in Google Cloud Console → APIs & Services → Credentials, then disable and delete the old one.',
   }),
   define({
     id: 'npm-token',
@@ -297,7 +298,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(npm_[A-Za-z0-9]{36})${R}`,
     prefix: /^npm_/,
     minEntropy: 3.0,
-    remediation: `Revoke the token with \`npm token revoke\` or on npmjs.com, then check recent package publishes. ${ROTATE}`,
+    remediation: 'Revoke it with `npm token revoke` or at npmjs.com → Access Tokens, then check recent package publishes.',
   }),
   define({
     id: 'pypi-token',
@@ -306,7 +307,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,250})${R}`,
     prefix: /^pypi-/,
     minEntropy: 3.0,
-    remediation: `Remove the token on pypi.org → Account settings → API tokens and review release history. ${ROTATE}`,
+    remediation: 'Remove the token at pypi.org → Account settings → API tokens and review recent releases.',
   }),
   define({
     id: 'sendgrid-api-key',
@@ -315,7 +316,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(SG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43})${R}`,
     prefix: /^SG\./,
     minEntropy: 3.0,
-    remediation: `Delete the key in SendGrid → Settings → API Keys and create a restricted replacement. ${ROTATE}`,
+    remediation: 'Delete the key in SendGrid → Settings → API Keys and create a replacement with restricted access.',
   }),
   define({
     id: 'twilio-api-key',
@@ -324,7 +325,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(SK[0-9a-f]{32})${R}`,
     prefix: /^SK/,
     minEntropy: 3.0,
-    remediation: `Delete the API key in the Twilio Console → Account → API keys. ${ROTATE}`,
+    remediation: 'Delete the API key in the Twilio Console → API keys & tokens and create a new one.',
   }),
   define({
     id: 'huggingface-token',
@@ -333,7 +334,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(hf_[A-Za-z0-9]{34,40})${R}`,
     prefix: /^hf_/,
     minEntropy: 3.0,
-    remediation: `Invalidate the token at huggingface.co → Settings → Access Tokens. ${ROTATE}`,
+    remediation: 'Invalidate or delete the token at huggingface.co → Settings → Access Tokens.',
   }),
   define({
     id: 'azure-storage-account-key',
@@ -342,7 +343,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `AccountKey=([A-Za-z0-9+/]{86}==)`,
     minEntropy: 3.5,
     preview: (masked) => `AccountKey=${masked}`,
-    remediation: `Rotate the storage account access key in the Azure portal and move clients to Entra ID or SAS tokens. ${ROTATE}`,
+    remediation: 'Rotate the access key in the Azure portal (storage account → Access keys), then move clients to Microsoft Entra ID or SAS tokens.',
   }),
   define({
     id: 'digitalocean-token',
@@ -351,7 +352,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(do[pro]_v1_[a-f0-9]{64})${R}`,
     prefix: /^do[pro]_v1_/,
     minEntropy: 3.0,
-    remediation: `Revoke the token in DigitalOcean → API → Tokens. ${ROTATE}`,
+    remediation: 'Delete the token in the DigitalOcean control panel → API → Tokens and create a scoped replacement.',
   }),
   define({
     id: 'shopify-token',
@@ -360,7 +361,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32})${R}`,
     prefix: /^shp(?:at|ca|pa|ss)_/,
     minEntropy: 3.0,
-    remediation: `Uninstall/reinstall the custom app or rotate the shared secret in Shopify admin. ${ROTATE}`,
+    remediation: "Rotate the custom app's credentials in the Shopify admin (reinstalling the app issues a new token).",
   }),
   define({
     id: 'linear-api-key',
@@ -369,7 +370,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `${L}(lin_api_[A-Za-z0-9]{40})${R}`,
     prefix: /^lin_api_/,
     minEntropy: 3.0,
-    remediation: `Revoke the key in Linear → Settings → API. ${ROTATE}`,
+    remediation: 'Revoke the key in Linear → Settings → API and create a new one.',
   }),
   define({
     id: 'generic-secret-assignment',
@@ -385,8 +386,13 @@ export const DETECTORS: readonly Detector[] = [
     minEntropy: 3.2,
     revealSuffix: false,
     validate: genericAssignmentIsSecret,
-    remediation: `Move the value into a secret manager or CI secret, rotate it at its issuer, and reference it by name instead. ${ROTATE}`,
+    remediation: 'Rotate the value at its issuer, keep the new one in a secret manager or CI secret, and reference it by name.',
   }),
 ];
+
+const REMEDIATION_BY_ID: ReadonlyMap<string, string> = new Map(DETECTORS.map((d) => [d.id, d.remediation]));
+
+/** The current remediation for a detector, so findings stored before a wording change still show the latest advice. */
+export const remediationFor = (ruleId: string): string | undefined => REMEDIATION_BY_ID.get(ruleId);
 
 export const SEVERITY_RANK: Readonly<Record<Severity, number>> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2 };

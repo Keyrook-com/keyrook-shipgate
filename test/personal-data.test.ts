@@ -37,6 +37,9 @@ describe('account IDs in stored records', () => {
     expect(accountRefs('pending', { requestedBy: 'acc-dev', requestedAt: T0 })).toEqual([{ accountId: 'acc-dev', at: T0 }]);
     expect(accountRefs('gateUse', { by: 'acc-dev', at: T0 + 9 })).toEqual([{ accountId: 'acc-dev', at: T0 + 9 }]);
     expect(accountRefs('audit', { actor: 'trigger', at: T0 })).toEqual([]);
+    expect(accountRefs('policy', { projectKey: 'SHIP', minShipScore: 80, updatedBy: 'acc-admin', updatedAt: T0 + 3 })).toEqual([
+      { accountId: 'acc-admin', at: T0 + 3 },
+    ]);
     const revoked = gate('acc-lead', { requestedBy: 'acc-dev', revocation: { at: T0 + 7, by: 'acc-admin', reason: 'x' } });
     expect(accountRefs('gate', revoked)).toEqual([
       { accountId: 'acc-lead', at: T0 },
@@ -73,6 +76,13 @@ describe('erasing closed accounts', () => {
     });
     expect(eraseAccounts('pending', { requestedBy: 'acc-gone', gateId: 'p' }, CLOSED, T0)?.value).toEqual({ requestedBy: ERASED_ACCOUNT, gateId: 'p' });
     expect(eraseAccounts('gateUse', { by: 'acc-gone', at: T0 }, CLOSED, T0)?.value).toEqual({ by: ERASED_ACCOUNT, at: T0 });
+    expect(eraseAccounts('policy', { projectKey: 'SHIP', minShipScore: 80, updatedBy: 'acc-gone', updatedAt: T0 }, CLOSED, T0)?.value).toEqual({
+      projectKey: 'SHIP',
+      minShipScore: 80,
+      updatedBy: ERASED_ACCOUNT,
+      updatedAt: T0,
+    });
+    expect(eraseAccounts('policy', { updatedBy: 'acc-here', updatedAt: T0 }, CLOSED, T0)).toBeNull();
   });
 
   it('revokes a live gate whose approver is erased, and the gate never verifies again', () => {

@@ -10,7 +10,7 @@ Contact: [hello@keyrook.com](mailto:hello@keyrook.com) or <https://keyrook.com/c
 
 - ShipGate is an Atlassian Forge app. It runs only on Atlassian's infrastructure, it stores data only in Atlassian's Forge hosted storage, and it sends no data to Keyrook or to any other third party.
 - ShipGate **never stores a secret value**. For each credential it detects, it stores a masked preview (for example `ghp_****2O4o`) and a keyed fingerprint that cannot be turned back into the secret.
-- The only personal data ShipGate stores is **Atlassian account IDs**, to record who rotated a secret and who requested, approved, revoked or used a release gate.
+- The only personal data ShipGate stores is **Atlassian account IDs**, to record who rotated a secret, who requested, approved, denied, revoked or used a release gate, and who last changed a project's ShipGate policy.
 
 ## What ShipGate reads
 
@@ -34,13 +34,14 @@ ShipGate stores the following in the app's Forge hosted storage for your site's 
 | Finding | Detector and severity, location (for example "description, line 4"), masked preview, keyed fingerprint, status, first and last seen times, and, once rotated, the rotation time and the **account ID** of the person who marked it rotated |
 | Release gate request | Work item key, scope, requested lifetime and uses, a hash of the risk context, the time, and the requester's **account ID** |
 | Release gate | The same fields, plus the approver's **account ID**, a cryptographic signature, the number of uses, and, if revoked, the time, the revoker's **account ID** and the reason they typed |
-| Audit event | Time, event type, the **account ID** of the person or agent that acted, work item key, gate ID, short details with any secrets redacted, and hash-chain values |
+| Audit event | Time, event type, the **account ID** of the person or agent that acted, work item key, gate ID, short details with any secrets redacted (such as a denial or revocation reason, or which policy settings changed), and hash-chain values |
+| Project policy | The project's ShipGate settings (minimum score, runbook rule, default gate lifetime and uses), when they last changed, and the **account ID** of the admin who changed them |
 | Installation key | A random cryptographic key in Forge secret storage, used to compute fingerprints and sign gates |
 | Personal data report state | The time of the last report to Atlassian (see below) and how many accounts it covered; no account IDs |
 
 ShipGate does not store names, email addresses, avatars or other profile data. The app shows names and avatars by asking Atlassian for them when a page loads.
 
-Free-text fields that people type, such as a revocation reason, are passed through the same secret redactor before they are stored. Do not enter personal information in them.
+Free-text fields that people type, such as a revocation or denial reason, are passed through the same secret redactor before they are stored. Do not enter personal information in them.
 
 ## What ShipGate changes on your site
 

@@ -35,7 +35,7 @@ import ForgeReconciler, {
   User,
   xcss,
 } from '@forge/react';
-import type { issuePanelState } from '../services/shipgate';
+import type { inspectGate, issuePanelState } from '../services/shipgate';
 import {
   FindingStatus,
   GateLozenge,
@@ -43,11 +43,14 @@ import {
   Loading,
   MASKED_NOTE,
   Person,
+  ReasonModal,
+  RotationSteps,
   SCOPE_OPTIONS,
   SeverityLozenge,
   VerdictLozenge,
   call,
   formatDate,
+  inputValue,
   locationLabel,
   relativeTime,
   scopeLabel,
@@ -61,6 +64,7 @@ type PanelState = Awaited<ReturnType<typeof issuePanelState>>;
 type Finding = PanelState['findings'][number];
 type Gate = PanelState['gates'][number];
 type Pending = PanelState['pending'][number];
+type Inspection = Awaited<ReturnType<typeof inspectGate>>;
 
 const scoreCard = xcss({
   padding: 'space.200',
@@ -71,7 +75,7 @@ const scoreCard = xcss({
   borderWidth: 'border.width',
 });
 
-const inputValue = (event: unknown) => String((event as { target?: { value?: unknown } })?.target?.value ?? '');
+const receiptField = xcss({ flexGrow: 1, minWidth: '240px' });
 
 function ScoreSummary({ state }: { state: PanelState }) {
   const { assessment } = state;
@@ -129,7 +133,17 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
     key: f.id,
     cells: [
       { key: 'severity', content: <SeverityLozenge severity={f.severity} /> },
-      { key: 'rule', content: f.ruleName },
+      {
+        key: 'rule',
+        content:
+          f.status === 'OPEN' && f.remediation ? (
+            <Tooltip content={f.remediation}>
+              <Text>{f.ruleName}</Text>
+            </Tooltip>
+          ) : (
+            f.ruleName
+          ),
+      },
       { key: 'value', content: <Code>{f.maskedPreview}</Code> },
       { key: 'where', content: where(f) },
       { key: 'seen', content: relativeTime(f.firstSeenAt) },
@@ -168,6 +182,7 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
         rowsPerPage={10}
         emptyView={<Text>No secrets found. ShipGate rescans on every edit and comment.</Text>}
       />
+      <RotationSteps findings={state.findings} />
       <Text color="color.text.subtlest" size="small">
         {MASKED_NOTE} Removing a value from the text does not un-leak it: rotate it, then mark it rotated.
       </Text>
@@ -175,14 +190,73 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
   );
 }
 
+const STEP_LOZENGE = {
+  passed: { appearance: 'success', label: 'passed' },
+  failed: { appearance: 'removed', label: 'failed' },
+  'not-checked': { appearance: 'default', label: 'not checked' },
+} as const;
+
+function GateCheckModal({ result, onClose }: { result: Inspection; onClose: () => void }) {
+  return (
+    <Modal onClose={onClose} width="medium">
+      <ModalHeader>
+        <ModalTitle appearance={result.valid ? undefined : 'warning'}>{result.valid ? 'Gate is valid' : 'This gate would be rejected'}</ModalTitle>
+      </ModalHeader>
+      <ModalBody>
+        <Stack space="space.150">
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Lozenge appearance={result.valid ? 'success' : 'removed'} isBold>
+              {result.verdict}
+            </Lozenge>
+            <Text>{result.message}</Text>
+          </Inline>
+          <Text color="color.text.subtle">{result.explanation}</Text>
+          <DynamicTable
+            head={{
+              cells: [
+                { key: 'check', content: 'Check, in the order ShipGate runs it' },
+                { key: 'result', content: 'Result' },
+              ],
+            }}
+            rows={result.steps.map((step) => ({
+              key: step.id,
+              cells: [
+                { key: 'check', content: step.label },
+                { key: 'result', content: <Lozenge appearance={STEP_LOZENGE[step.status].appearance}>{STEP_LOZENGE[step.status].label}</Lozenge> },
+              ],
+            }))}
+          />
+          {result.gate ? (
+            <Text size="small" color="color.text.subtlest">
+              {`${scopeLabel(result.gate.scope)} gate ${result.gate.gateId}: ${result.remainingUses ?? 0} use${result.remainingUses === 1 ? '' : 's'} left, ${
+                result.gate.lifecycle === 'ACTIVE' ? `expires ${relativeTime(result.gate.expiresAt)}` : result.gate.lifecycle.toLowerCase()
+              }.`}
+            </Text>
+          ) : null}
+          <Text size="small" color="color.text.subtlest">
+            Checked against the live work item without using the gate. The check is recorded in the audit trail.
+          </Text>
+        </Stack>
+      </ModalBody>
+      <ModalFooter>
+        <Button appearance="primary" onClick={onClose}>
+          Done
+        </Button>
+      </ModalFooter>
+    </Modal>
+  );
+}
+
 function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => void }) {
   const { busy, run } = useMutation();
   const [scope, setScope] = useState(SCOPE_OPTIONS[0]!);
-  const [ttl, setTtl] = useState('60');
-  const [uses, setUses] = useState('1');
+  const [ttl, setTtl] = useState(String(state.policy.defaultTtlMinutes));
+  const [uses, setUses] = useState(String(state.policy.defaultMaxUses));
   const [receipt, setReceipt] = useState<{ gateId: string; receipt: string } | null>(null);
   const [revoking, setRevoking] = useState<Gate | null>(null);
-  const [reason, setReason] = useState('');
+  const [denying, setDenying] = useState<Pending | null>(null);
+  const [checked, setChecked] = useState<Inspection | null>(null);
+  const [pastedReceipt, setPastedReceipt] = useState('');
 
   const blocked = state.assessment.verdict === 'BLOCKED_SECRETS' || state.assessment.verdict === 'BLOCKED_DEPENDENCY';
   const request = { scope: scope.value, ttlMinutes: Number.parseInt(ttl, 10), maxUses: Number.parseInt(uses, 10) };
@@ -204,12 +278,28 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
     if (result) onChanged();
   };
 
-  const revoke = async () => {
+  const revoke = async (reason: string) => {
     if (!revoking) return;
     const result = await run('revoke', () => call('revokeGate', { gateId: revoking.gateId, reason }), 'Gate revoked');
     if (result) {
       setRevoking(null);
-      setReason('');
+      onChanged();
+    }
+  };
+
+  const deny = async (reason: string) => {
+    if (!denying) return;
+    const result = await run('deny', () => call('denyGate', { pendingGateId: denying.gateId, reason }), 'Gate request denied');
+    if (result) {
+      setDenying(null);
+      onChanged();
+    }
+  };
+
+  const inspect = async (id: string, payload: { gateId: string } | { receipt: string }) => {
+    const result = await run(id, () => call<Inspection>('verifyReceipt', payload));
+    if (result) {
+      setChecked(result);
       onChanged();
     }
   };
@@ -236,12 +326,19 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
       { key: 'approver', content: <Person accountId={g.approverAccountId} /> },
       {
         key: 'action',
-        content: canRevoke(g) ? (
-          <Button spacing="compact" appearance="danger" isDisabled={busy !== null} onClick={() => setRevoking(g)}>
-            Revoke
-          </Button>
-        ) : (
-          ''
+        content: (
+          <ButtonGroup label="Gate actions">
+            <Tooltip content="Verify the signature, expiry, uses and live context without using the gate">
+              <Button spacing="compact" isDisabled={busy !== null} onClick={() => void inspect(`check:${g.gateId}`, { gateId: g.gateId })}>
+                {busy === `check:${g.gateId}` ? 'Checking…' : 'Check'}
+              </Button>
+            </Tooltip>
+            {canRevoke(g) ? (
+              <Button spacing="compact" appearance="danger" isDisabled={busy !== null} onClick={() => setRevoking(g)}>
+                Revoke
+              </Button>
+            ) : null}
+          </ButtonGroup>
         ),
       },
     ],
@@ -257,9 +354,14 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
       {
         key: 'action',
         content: state.canApprove ? (
-          <Button spacing="compact" appearance="primary" isDisabled={busy !== null || blocked} onClick={() => void approve(p)}>
-            {busy === `approve:${p.gateId}` ? 'Approving…' : 'Approve'}
-          </Button>
+          <ButtonGroup label="Gate request actions">
+            <Button spacing="compact" appearance="primary" isDisabled={busy !== null || blocked} onClick={() => void approve(p)}>
+              {busy === `approve:${p.gateId}` ? 'Approving…' : 'Approve'}
+            </Button>
+            <Button spacing="compact" isDisabled={busy !== null} onClick={() => setDenying(p)}>
+              Deny
+            </Button>
+          </ButtonGroup>
         ) : (
           <Text color="color.text.subtle">Waiting for an admin</Text>
         ),
@@ -273,6 +375,24 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
         <SectionMessage appearance="error" title="Gates are locked">
           <Text>No gate can be approved while the work item is {verdictLabel(state.assessment.verdict).toLowerCase()}.</Text>
         </SectionMessage>
+      ) : null}
+
+      {state.pending.length > 0 ? (
+        <Stack space="space.100">
+          <Heading size="small">Waiting for approval</Heading>
+          <DynamicTable
+            head={{
+              cells: [
+                { key: 'by', content: 'Requested by' },
+                { key: 'scope', content: 'Scope' },
+                { key: 'terms', content: 'Terms' },
+                { key: 'when', content: 'Requested' },
+                { key: 'action', content: '' },
+              ],
+            }}
+            rows={pendingRows}
+          />
+        </Stack>
       ) : null}
 
       <Stack space="space.100">
@@ -309,25 +429,10 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
             </Button>
           )}
         </Inline>
+        <Text color="color.text.subtlest" size="small">
+          Defaults come from the project's ShipGate policy.
+        </Text>
       </Stack>
-
-      {state.pending.length > 0 ? (
-        <Stack space="space.100">
-          <Heading size="small">Waiting for approval</Heading>
-          <DynamicTable
-            head={{
-              cells: [
-                { key: 'by', content: 'Requested by' },
-                { key: 'scope', content: 'Scope' },
-                { key: 'terms', content: 'Terms' },
-                { key: 'when', content: 'Requested' },
-                { key: 'action', content: '' },
-              ],
-            }}
-            rows={pendingRows}
-          />
-        </Stack>
-      ) : null}
 
       <Stack space="space.100">
         <Heading size="small">Gates</Heading>
@@ -346,6 +451,31 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
           rowsPerPage={5}
           emptyView={<Text>No gates yet for this work item.</Text>}
         />
+      </Stack>
+
+      <Stack space="space.100">
+        <Heading size="small">Verify a gate receipt</Heading>
+        <Text color="color.text.subtle">
+          Paste the signed sg1 receipt a pipeline or agent holds. ShipGate checks its HMAC signature, the stored gate and the live risk
+          context, without using the gate.
+        </Text>
+        <Inline space="space.100" alignBlock="end">
+          <Box xcss={receiptField}>
+            <Textfield
+              id="shipgate-receipt"
+              aria-label="Gate receipt"
+              placeholder="sg1.…"
+              value={pastedReceipt}
+              onChange={(e) => setPastedReceipt(inputValue(e))}
+            />
+          </Box>
+          <Button
+            isDisabled={busy !== null || pastedReceipt.trim().length === 0}
+            onClick={() => void inspect('check:receipt', { receipt: pastedReceipt.trim() })}
+          >
+            {busy === 'check:receipt' ? 'Verifying…' : 'Verify receipt'}
+          </Button>
+        </Inline>
       </Stack>
 
       <ModalTransition>
@@ -375,29 +505,30 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
           </Modal>
         ) : null}
         {revoking ? (
-          <Modal onClose={() => setRevoking(null)} width="small">
-            <ModalHeader>
-              <ModalTitle appearance="danger">Revoke {scopeLabel(revoking.scope).toLowerCase()} gate?</ModalTitle>
-            </ModalHeader>
-            <ModalBody>
-              <Stack space="space.100">
-                <Text>Every later check of this gate fails immediately. This cannot be undone; approve a new gate to ship again.</Text>
-                <Label labelFor="shipgate-reason">Reason (kept in the audit trail)</Label>
-                <Textfield id="shipgate-reason" maxLength={200} value={reason} onChange={(e) => setReason(inputValue(e))} />
-              </Stack>
-            </ModalBody>
-            <ModalFooter>
-              <ButtonGroup label="Revoke gate">
-                <Button appearance="subtle" onClick={() => setRevoking(null)}>
-                  Cancel
-                </Button>
-                <Button appearance="danger" isDisabled={busy !== null || reason.trim().length === 0} onClick={() => void revoke()}>
-                  {busy === 'revoke' ? 'Revoking…' : 'Revoke gate'}
-                </Button>
-              </ButtonGroup>
-            </ModalFooter>
-          </Modal>
+          <ReasonModal
+            title={`Revoke ${scopeLabel(revoking.scope).toLowerCase()} gate?`}
+            body="Every later check of this gate fails immediately. This cannot be undone; approve a new gate to ship again."
+            confirmLabel="Revoke gate"
+            busyLabel="Revoking…"
+            busy={busy === 'revoke'}
+            disabled={busy !== null}
+            onConfirm={(reason) => void revoke(reason)}
+            onClose={() => setRevoking(null)}
+          />
         ) : null}
+        {denying ? (
+          <ReasonModal
+            title={`Deny ${scopeLabel(denying.scope).toLowerCase()} request?`}
+            body="The request is removed and can no longer be approved. The requester, person or agent, has to ask again."
+            confirmLabel="Deny request"
+            busyLabel="Denying…"
+            busy={busy === 'deny'}
+            disabled={busy !== null}
+            onConfirm={(reason) => void deny(reason)}
+            onClose={() => setDenying(null)}
+          />
+        ) : null}
+        {checked ? <GateCheckModal result={checked} onClose={() => setChecked(null)} /> : null}
       </ModalTransition>
     </Stack>
   );

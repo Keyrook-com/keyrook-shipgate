@@ -189,3 +189,10 @@ Site `one-atlas-hmrg.atlassian.net` (a Forge demo site), installed in Jira and C
   `forge deploy --approve MAJOR_VERSION_RULE` deployed development 3.0.0. `forge install --upgrade -e development --site <site>
   --product jira --non-interactive` upgraded the single Jira + Confluence installation. Production must be redeployed before the
   installation link is shared.
+
+## Release-review features (added 2026-12-05, development 3.3.0)
+
+- Gate request denial, live gate and receipt checks in the issue panel, the project-wide approval queue, the per-project policy, the MCP & agents tab and per-detector remediation were added without any new scope or module. `forge deploy -e development` produced **3.3.0**, a minor version, and reported it eligible for Runs on Atlassian. Installed sites take minor versions without an upgrade prompt.
+- The only new stored record is `policy:<PROJECT>`. Its `updatedBy` account ID is covered by the personal data sweep (`policy:` prefix in `src/services/privacy.ts`). `GATE_DENIED` and `POLICY_UPDATED` audit details hold no account IDs.
+- ShipGate ignores documentation placeholders on purpose (`isPlaceholder` in `src/core/secret-scanner.ts`), so AWS's example key `AKIAIOSFODNN7EXAMPLE` is not a finding. The README drift step uses a made-up generic token instead, and `test/gate-review.test.ts` runs that exact step.
+

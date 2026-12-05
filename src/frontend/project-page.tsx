@@ -8,10 +8,12 @@ import ForgeReconciler, {
   Button,
   ButtonGroup,
   Code,
+  CodeBlock,
   DonutChart,
   DynamicTable,
   Heading,
   Inline,
+  Label,
   Link,
   Lozenge,
   Modal,
@@ -22,16 +24,20 @@ import ForgeReconciler, {
   ModalTransition,
   ProgressBar,
   SectionMessage,
+  SectionMessageAction,
+  Select,
   Stack,
   Tab,
   TabList,
   TabPanel,
   Tabs,
   Text,
+  Toggle,
   Tooltip,
   xcss,
 } from '@forge/react';
 import type { AuditEvent } from '../core/audit';
+import type { ProjectPolicy } from '../core/policy';
 import type { projectOverview } from '../services/shipgate';
 import {
   FindingStatus,
@@ -40,6 +46,7 @@ import {
   Loading,
   MASKED_NOTE,
   Person,
+  ReasonModal,
   SeverityLozenge,
   call,
   flag,
@@ -50,6 +57,9 @@ import {
 } from './shared';
 
 type Overview = Awaited<ReturnType<typeof projectOverview>>;
+type Pending = Overview['pending'][number];
+
+const GATES_TAB = 2;
 
 const card = xcss({
   padding: 'space.200',
@@ -70,6 +80,8 @@ const AUDIT_LABEL: Record<AuditEvent['type'], string> = {
   GATE_CONSUMED: 'Gate used',
   GATE_REJECTED: 'Gate check failed',
   GATE_REVOKED: 'Gate revoked',
+  GATE_DENIED: 'Gate request denied',
+  POLICY_UPDATED: 'Policy updated',
   ACCOUNT_DATA_ERASED: 'Closed account erased',
 };
 
@@ -103,7 +115,10 @@ function auditDetail(event: AuditEvent): string {
     case 'GATE_CONSUMED':
       return typeof d.remainingUses === 'number' ? `${d.remainingUses} use${d.remainingUses === 1 ? '' : 's'} left` : '';
     case 'GATE_REVOKED':
+    case 'GATE_DENIED':
       return typeof d.reason === 'string' ? d.reason : '';
+    case 'POLICY_UPDATED':
+      return typeof d.changes === 'string' ? d.changes : '';
     case 'ACCOUNT_DATA_ERASED':
       return typeof d.records === 'number' ? `${d.records} record${d.records === 1 ? '' : 's'} updated` : '';
     case 'SECRET_DETECTED':
@@ -115,10 +130,283 @@ function auditDetail(event: AuditEvent): string {
   }
 }
 
+// ─────────────────────────────── Policy ───────────────────────────────
+
+type NumberOption = { label: string; value: number };
+const numberOptions = (values: readonly number[], unit = '') => values.map((value) => ({ label: `${value}${unit}`, value }));
+const pick = (options: NumberOption[], value: number) => options.find((o) => o.value === value) ?? options[0]!;
+
+function PolicyField({ id, label, help, children }: { id: string; label: string; help: string; children: React.ReactNode }) {
+  return (
+    <Stack space="space.050">
+      <Label labelFor={id}>{label}</Label>
+      {children}
+      <Text size="small" color="color.text.subtlest">
+        {help}
+      </Text>
+    </Stack>
+  );
+}
+
+function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
+  const { busy, run } = useMutation();
+  const [draft, setDraft] = useState<ProjectPolicy>({
+    minShipScore: data.policy.minShipScore,
+    requireRunbook: data.policy.requireRunbook,
+    defaultTtlMinutes: data.policy.defaultTtlMinutes,
+    defaultMaxUses: data.policy.defaultMaxUses,
+  });
+  const scoreOptions = numberOptions(data.policyOptions.minShipScore);
+  const ttlOptions = numberOptions(data.policyOptions.defaultTtlMinutes, ' minutes');
+  const usesOptions = numberOptions(data.policyOptions.defaultMaxUses);
+  const readOnly = !data.canApprove;
+  const changed =
+    draft.minShipScore !== data.policy.minShipScore ||
+    draft.requireRunbook !== data.policy.requireRunbook ||
+    draft.defaultTtlMinutes !== data.policy.defaultTtlMinutes ||
+    draft.defaultMaxUses !== data.policy.defaultMaxUses;
+
+  const save = async () => {
+    const result = await run('save-policy', () => call<{ changed: boolean }>('saveProjectPolicy', { policy: draft }), 'Policy saved');
+    if (result) onSaved();
+  };
+
+  return (
+    <Stack space="space.250">
+      <Text color="color.text.subtle">
+        How ShipGate decides for this project. Scoring weights stay the same everywhere, so verdicts remain comparable across projects.
+      </Text>
+      {readOnly ? (
+        <SectionMessage appearance="information" title="Read only">
+          <Text>Only project admins can change the policy.</Text>
+        </SectionMessage>
+      ) : null}
+      <Inline space="space.400" shouldWrap>
+        <Stack space="space.250">
+          <PolicyField id="policy-min-score" label="Minimum Ship Confidence" help="Lowest score that still earns Ship ready once a gate is approved.">
+            <Select
+              inputId="policy-min-score"
+              isDisabled={readOnly}
+              options={scoreOptions}
+              value={pick(scoreOptions, draft.minShipScore)}
+              onChange={(o: NumberOption | null) => o && setDraft({ ...draft, minShipScore: o.value as ProjectPolicy['minShipScore'] })}
+            />
+          </PolicyField>
+          <PolicyField id="policy-runbook" label="Require a linked runbook" help="When off, a work item without a linked runbook or ADR loses no points.">
+            <Toggle
+              id="policy-runbook"
+              label="Require a linked runbook"
+              isDisabled={readOnly}
+              isChecked={draft.requireRunbook}
+              onChange={() => setDraft({ ...draft, requireRunbook: !draft.requireRunbook })}
+            />
+          </PolicyField>
+        </Stack>
+        <Stack space="space.250">
+          <PolicyField id="policy-ttl" label="Default gate lifetime" help="Used when a person or agent requests a gate without a lifetime.">
+            <Select
+              inputId="policy-ttl"
+              isDisabled={readOnly}
+              options={ttlOptions}
+              value={pick(ttlOptions, draft.defaultTtlMinutes)}
+              onChange={(o: NumberOption | null) => o && setDraft({ ...draft, defaultTtlMinutes: o.value as ProjectPolicy['defaultTtlMinutes'] })}
+            />
+          </PolicyField>
+          <PolicyField id="policy-uses" label="Default uses per gate" help="Used when a request does not set how many deploys or merges it allows.">
+            <Select
+              inputId="policy-uses"
+              isDisabled={readOnly}
+              options={usesOptions}
+              value={pick(usesOptions, draft.defaultMaxUses)}
+              onChange={(o: NumberOption | null) => o && setDraft({ ...draft, defaultMaxUses: o.value as ProjectPolicy['defaultMaxUses'] })}
+            />
+          </PolicyField>
+        </Stack>
+      </Inline>
+      <Inline space="space.150" alignBlock="center" shouldWrap>
+        {readOnly ? null : (
+          <Button appearance="primary" isDisabled={busy !== null || !changed} onClick={() => void save()}>
+            {busy === 'save-policy' ? 'Saving…' : 'Save policy'}
+          </Button>
+        )}
+        {data.policy.updatedAt && data.policy.updatedBy ? (
+          <Inline space="space.050" alignBlock="center">
+            <Text size="small" color="color.text.subtlest">{`Last changed ${relativeTime(data.policy.updatedAt)} by`}</Text>
+            <Person accountId={data.policy.updatedBy} />
+          </Inline>
+        ) : (
+          <Text size="small" color="color.text.subtlest">
+            Using ShipGate's defaults. Every change is recorded in the audit trail.
+          </Text>
+        )}
+      </Inline>
+    </Stack>
+  );
+}
+
+// ───────────────────────────── MCP & agents ─────────────────────────────
+
+const MCP_URL = 'https://mcp.atlassian.com/forge/117ce2f5-4439-43e0-a658-e4bd1fbd51d0';
+const SKILL_URL = 'https://github.com/Keyrook-com/keyrook-shipgate/tree/main/skills/shipgate-preflight';
+
+const ACCESS = {
+  read: { label: 'Read only', appearance: 'default' },
+  request: { label: 'Asks a human', appearance: 'inprogress' },
+  use: { label: 'Uses a valid gate', appearance: 'moved' },
+  revoke: { label: 'Kill switch', appearance: 'removed' },
+} as const;
+
+const MCP_TOOLS: ReadonlyArray<{ name: string; does: string; access: keyof typeof ACCESS }> = [
+  { name: 'evaluate-release-readiness', does: 'Rescans the work item and its linked pages; returns score, verdict, masked findings and next steps', access: 'read' },
+  { name: 'scan-issue-and-docs', does: 'Live secret scan of a work item or a single Confluence page', access: 'read' },
+  { name: 'request-release-gate', does: 'Files a gate request that grants nothing until a project admin approves it', access: 'request' },
+  { name: 'verify-release-gate', does: 'Checks signature, revocation, expiry, uses and context drift without using the gate', access: 'read' },
+  { name: 'consume-release-gate', does: 'Uses one allowed deploy or merge, only when the gate verifies', access: 'use' },
+  { name: 'revoke-release-gate', does: 'Revokes a gate at once; allowed for its approver or a project admin', access: 'revoke' },
+  { name: 'review-project-release-hygiene', does: 'Project hygiene, active gates, pending requests and recent audit events', access: 'read' },
+];
+
+function McpTab() {
+  return (
+    <Stack space="space.300">
+      <SectionMessage appearance="discovery" title="Agents ask. Humans approve.">
+        <Text>
+          Approval is intentionally not an MCP tool. Coding agents and Rovo can evaluate work, request a gate, verify it and use it, but only
+          a Jira project admin can approve one, in the ShipGate panel. Every call runs as the signed-in Atlassian user, never as an
+          identity the agent claims.
+        </Text>
+      </SectionMessage>
+
+      <Stack space="space.100">
+        <Heading size="small">1. Turn on MCP access (site admin, once)</Heading>
+        <Text>Atlassian Administration → Connected apps → keyrook-shipgate → Details → Tools → Enable tools.</Text>
+      </Stack>
+
+      <Stack space="space.100">
+        <Heading size="small">2. Connect your coding agent</Heading>
+        <Text>Claude Code: run this, then /mcp → shipgate → Authenticate, and pick your site.</Text>
+        <CodeBlock language="bash" text={`claude mcp add --transport http shipgate ${MCP_URL}`} shouldWrapLongLines />
+        <Text>Cursor, Kiro and other clients: add a remote MCP server (streamable HTTP) with this URL and sign in with Atlassian.</Text>
+        <CodeBlock language="text" text={MCP_URL} shouldWrapLongLines />
+      </Stack>
+
+      <Stack space="space.100">
+        <Heading size="small">3. Give it the release preflight</Heading>
+        <Text>
+          Copy the open-source <Link href={SKILL_URL} openNewTab>shipgate-preflight skill</Link> (MIT) into your agent's skills folder. The agent
+          then evaluates the work item before every deploy or merge, stops on leaked secrets or blockers, requests a gate when sign-off is
+          missing, and ships only when consume-release-gate returns allowed: true.
+        </Text>
+      </Stack>
+
+      <Stack space="space.100">
+        <Heading size="small">Seven tools, one trust boundary</Heading>
+        <DynamicTable
+          head={{
+            cells: [
+              { key: 'tool', content: 'Tool' },
+              { key: 'does', content: 'What it does' },
+              { key: 'access', content: 'Access' },
+            ],
+          }}
+          rows={MCP_TOOLS.map((tool) => ({
+            key: tool.name,
+            cells: [
+              { key: 'tool', content: <Code>{tool.name}</Code> },
+              { key: 'does', content: tool.does },
+              { key: 'access', content: <Lozenge appearance={ACCESS[tool.access].appearance}>{ACCESS[tool.access].label}</Lozenge> },
+            ],
+          }))}
+        />
+        <Text size="small" color="color.text.subtlest">
+          Rovo users get the same tools through the ShipGate Guardian agent (Ask Rovo → ShipGate Guardian). Development installs add an
+          environment suffix to tool names, such as _development.
+        </Text>
+      </Stack>
+    </Stack>
+  );
+}
+
+// ───────────────────────────── Release gates ─────────────────────────────
+
+function PendingQueue({ data, onChanged }: { data: Overview; onChanged: () => void }) {
+  const { busy, run } = useMutation();
+  const [denying, setDenying] = useState<Pending | null>(null);
+  if (data.pending.length === 0) return null;
+
+  const deny = async (reason: string) => {
+    if (!denying) return;
+    const result = await run('deny', () => call('denyGate', { issueKey: denying.issueKey, pendingGateId: denying.gateId, reason }), 'Gate request denied');
+    if (result) {
+      setDenying(null);
+      onChanged();
+    }
+  };
+
+  return (
+    <Stack space="space.100">
+      <Heading size="small">{`Waiting for approval (${data.pending.length})`}</Heading>
+      <DynamicTable
+        head={{
+          cells: [
+            { key: 'issue', content: 'Work item' },
+            { key: 'scope', content: 'Scope' },
+            { key: 'terms', content: 'Terms' },
+            { key: 'by', content: 'Requested by' },
+            { key: 'when', content: 'Requested' },
+            { key: 'action', content: '' },
+          ],
+        }}
+        rows={data.pending.map((p) => ({
+          key: p.gateId,
+          cells: [
+            { key: 'issue', content: <IssueLink issueKey={p.issueKey} /> },
+            { key: 'scope', content: scopeLabel(p.scope) },
+            { key: 'terms', content: `${p.ttlMinutes} min, ${p.maxUses} use${p.maxUses === 1 ? '' : 's'}` },
+            { key: 'by', content: <Person accountId={p.requestedBy} /> },
+            { key: 'when', content: relativeTime(p.requestedAt) },
+            {
+              key: 'action',
+              content: data.canApprove ? (
+                <Inline space="space.100" alignBlock="center">
+                  <Tooltip content="Open the work item to inspect its secrets and context, then approve in the ShipGate panel">
+                    <Link href={`/browse/${p.issueKey}`}>Review</Link>
+                  </Tooltip>
+                  <Button spacing="compact" isDisabled={busy !== null} onClick={() => setDenying(p)}>
+                    Deny
+                  </Button>
+                </Inline>
+              ) : (
+                <Text color="color.text.subtle">Waiting for an admin</Text>
+              ),
+            },
+          ],
+        }))}
+        rowsPerPage={5}
+      />
+      <ModalTransition>
+        {denying ? (
+          <ReasonModal
+            title={`Deny the ${scopeLabel(denying.scope).toLowerCase()} request on ${denying.issueKey}?`}
+            body="The request is removed and can no longer be approved. The requester, person or agent, has to ask again."
+            confirmLabel="Deny request"
+            busyLabel="Denying…"
+            busy={busy === 'deny'}
+            disabled={busy !== null}
+            onConfirm={(reason) => void deny(reason)}
+            onClose={() => setDenying(null)}
+          />
+        ) : null}
+      </ModalTransition>
+    </Stack>
+  );
+}
+
 function ProjectPage() {
   const { data, error, loading, reload } = useResolverData<Overview>('getProjectOverview');
   const { busy, run } = useMutation();
   const [confirmSeed, setConfirmSeed] = useState(false);
+  const [tab, setTab] = useState(0);
 
   if (!data) return loading ? <Loading label="Loading project hygiene…" /> : <LoadError message={error ?? 'No data'} />;
   const { summary } = data;
@@ -166,6 +454,23 @@ function ProjectPage() {
       </Inline>
 
       {error ? <LoadError message={error} /> : null}
+      {data.pending.length > 0 ? (
+        <SectionMessage
+          appearance="warning"
+          title={`${data.pending.length} release gate request${data.pending.length === 1 ? '' : 's'} waiting for approval`}
+          actions={[
+            <SectionMessageAction key="review" onClick={() => setTab(GATES_TAB)}>
+              Review requests
+            </SectionMessageAction>,
+          ]}
+        >
+          <Text>
+            {data.canApprove
+              ? 'People or agents asked to ship. Open each work item to inspect it and approve, or deny the request.'
+              : 'People or agents asked to ship. A project admin needs to approve or deny each request.'}
+          </Text>
+        </SectionMessage>
+      ) : null}
       {summary.issuesScanned === 0 ? (
         <SectionMessage appearance="information" title="Nothing scanned yet">
           <Text>
@@ -218,12 +523,14 @@ function ProjectPage() {
         </Box>
       ) : null}
 
-      <Tabs id="shipgate-project-tabs">
+      <Tabs id="shipgate-project-tabs" selected={tab} onChange={(index: number) => setTab(index)}>
         <TabList>
           <Tab>Riskiest work items</Tab>
           <Tab>Recent findings</Tab>
-          <Tab>{`Release gates (${data.gates.length})`}</Tab>
+          <Tab>{`Release gates (${summary.gates.ACTIVE} active, ${summary.gates.pending} waiting)`}</Tab>
           <Tab>Audit trail</Tab>
+          <Tab>Policy</Tab>
+          <Tab>MCP & agents</Tab>
         </TabList>
 
         <TabPanel>
@@ -289,31 +596,34 @@ function ProjectPage() {
 
         <TabPanel>
           <Box paddingBlock="space.150">
-            <DynamicTable
-              head={{
-                cells: [
-                  { key: 'issue', content: 'Work item' },
-                  { key: 'scope', content: 'Scope' },
-                  { key: 'state', content: 'State' },
-                  { key: 'uses', content: 'Used' },
-                  { key: 'issued', content: 'Approved' },
-                  { key: 'approver', content: 'Approved by' },
-                ],
-              }}
-              rows={data.gates.map((g) => ({
-                key: g.gateId,
-                cells: [
-                  { key: 'issue', content: <IssueLink issueKey={g.issueKey} /> },
-                  { key: 'scope', content: scopeLabel(g.scope) },
-                  { key: 'state', content: <GateLozenge lifecycle={g.lifecycle} /> },
-                  { key: 'uses', content: `${g.usesConsumed} / ${g.maxUses}` },
-                  { key: 'issued', content: relativeTime(g.issuedAt) },
-                  { key: 'approver', content: <Person accountId={g.approverAccountId} /> },
-                ],
-              }))}
-              rowsPerPage={10}
-              emptyView={<Text>No release gates yet. Approve one from the ShipGate panel on a work item.</Text>}
-            />
+            <Stack space="space.250">
+              <PendingQueue data={data} onChanged={refresh} />
+              <DynamicTable
+                head={{
+                  cells: [
+                    { key: 'issue', content: 'Work item' },
+                    { key: 'scope', content: 'Scope' },
+                    { key: 'state', content: 'State' },
+                    { key: 'uses', content: 'Used' },
+                    { key: 'issued', content: 'Approved' },
+                    { key: 'approver', content: 'Approved by' },
+                  ],
+                }}
+                rows={data.gates.map((g) => ({
+                  key: g.gateId,
+                  cells: [
+                    { key: 'issue', content: <IssueLink issueKey={g.issueKey} /> },
+                    { key: 'scope', content: scopeLabel(g.scope) },
+                    { key: 'state', content: <GateLozenge lifecycle={g.lifecycle} /> },
+                    { key: 'uses', content: `${g.usesConsumed} / ${g.maxUses}` },
+                    { key: 'issued', content: relativeTime(g.issuedAt) },
+                    { key: 'approver', content: <Person accountId={g.approverAccountId} /> },
+                  ],
+                }))}
+                rowsPerPage={10}
+                emptyView={<Text>No release gates yet. Approve one from the ShipGate panel on a work item.</Text>}
+              />
+            </Stack>
           </Box>
         </TabPanel>
 
@@ -363,6 +673,18 @@ function ProjectPage() {
                 emptyView={<Text>No audit events yet.</Text>}
               />
             </Stack>
+          </Box>
+        </TabPanel>
+
+        <TabPanel>
+          <Box paddingBlock="space.150">
+            <PolicyTab key={`${data.policy.updatedAt ?? 'default'}`} data={data} onSaved={refresh} />
+          </Box>
+        </TabPanel>
+
+        <TabPanel>
+          <Box paddingBlock="space.150">
+            <McpTab />
           </Box>
         </TabPanel>
       </Tabs>

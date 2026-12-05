@@ -22,20 +22,27 @@ import {
   type PullRequestRef,
   type TwgStatus,
 } from '../core/context-parsers';
+import { remediationFor } from '../core/detectors';
 import { locationRef, markRotated, mergeFindings, openFindings, type StoredFinding } from '../core/findings';
 import {
+  VERDICT_EXPLANATIONS,
+  VERDICT_MESSAGES,
   approveGate as signGate,
   createPendingGate,
   encodeReceipt,
   decodeReceipt,
+  gateCheckSteps,
   isIssueKey,
   revokeGate as killGate,
   validateGateRequest,
   verifyGate,
+  verifyReceiptSignature,
   type GateCheck,
   type GateRecord,
+  type GateVerdict,
   type PendingGate,
 } from '../core/gate-engine';
+import { POLICY_OPTIONS, normalizeProjectPolicy, policyChanges, toShipPolicy, validateProjectPolicy, type ProjectPolicy } from '../core/policy';
 import { summarizeProject, toGateView, type GateView, type ProjectSummary } from '../core/project-summary';
 import { redactText, scanText, type ScanLocation, type SecretFinding } from '../core/secret-scanner';
 import { adfToText, storageToText } from '../core/text-extract';
@@ -45,6 +52,8 @@ import * as store from './storage';
 export const ALERT_LABEL = 'shipgate-secret-alert';
 export const DEMO_LABEL = 'shipgate-demo';
 const MAX_LINKED_DOCS = 5;
+const MAX_REASON_LENGTH = 500;
+const PROJECT_KEY = /^[A-Z][A-Z0-9_]{1,19}$/;
 export const CONFLUENCE_AUDIT_SCOPE = 'CONFLUENCE';
 
 export interface Caller {
@@ -80,6 +89,26 @@ function requireUser(caller: Caller): void {
 function requireIssueKey(issueKey: unknown): string {
   if (!isIssueKey(issueKey)) throw new ShipGateError('INVALID_INPUT', 'issueKey must look like PROJ-123');
   return issueKey;
+}
+
+function requireProjectKey(projectKey: unknown): string {
+  if (typeof projectKey !== 'string' || !PROJECT_KEY.test(projectKey)) throw new ShipGateError('INVALID_INPUT', 'Invalid project key');
+  return projectKey;
+}
+
+/** Free text people type (reasons) is redacted and bounded before it is stored or audited. */
+function cleanReason(value: unknown): string {
+  return redactText(typeof value === 'string' ? value : '').trim().slice(0, MAX_REASON_LENGTH) || 'No reason given';
+}
+
+/** A finding with the current remediation for its detector, even if it was stored before the wording changed. */
+export function withCurrentRemediation<T extends Pick<StoredFinding, 'ruleId' | 'remediation'>>(finding: T): T {
+  return { ...finding, remediation: remediationFor(finding.ruleId) ?? finding.remediation };
+}
+
+/** The project's release policy, or the defaults when an admin never changed it. */
+export async function projectPolicy(projectKey: string): Promise<ProjectPolicy> {
+  return normalizeProjectPolicy(await store.getProjectPolicy(projectKey));
 }
 
 async function guarded<T>(operation: () => Promise<T>, notFound: string): Promise<T> {
@@ -309,6 +338,7 @@ export interface Evaluation {
   pullRequests: PullRequestRef[];
   gates: GateStatusView[];
   pending: PendingGate[];
+  policy: ProjectPolicy;
   evaluatedAt: number;
 }
 
@@ -324,7 +354,11 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
   const contextHash = computeContextHash({ issueKey: issue.key, openFindings: open, unresolvedBlockerKeys: unresolved });
 
   const gateKey = await store.derivedKey('gate-signing');
-  const [gates, pending] = await Promise.all([store.listGates(`${issue.key}:`), store.listPending(`${issue.key}:`)]);
+  const [gates, pending, policy] = await Promise.all([
+    store.listGates(`${issue.key}:`),
+    store.listPending(`${issue.key}:`),
+    projectPolicy(record.projectKey),
+  ]);
   const gateViews: GateStatusView[] = gates
     .map((gate) => {
       const check = verifyGate(gate, { key: gateKey, now, currentContextHash: contextHash });
@@ -341,7 +375,7 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
     twgStatus: context.twgStatus,
     hasActiveApproval: gateViews.some((g) => g.check.valid),
     now,
-  });
+  }, toShipPolicy(policy));
 
   return {
     issue: {
@@ -352,11 +386,12 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
       projectKey: record.projectKey,
     },
     assessment,
-    findings: allFindings,
+    findings: allFindings.map(withCurrentRemediation),
     docs: context.docs,
     pullRequests: context.signals.pullRequests,
     gates: gateViews,
     pending: pending.sort((a, b) => b.requestedAt - a.requestedAt),
+    policy,
     evaluatedAt: now,
   };
 }
@@ -372,7 +407,15 @@ export async function issuePanelState(issueKeyInput: unknown, caller: Caller, no
 
 export async function requestGate(input: unknown, caller: Caller, now = Date.now()) {
   requireUser(caller);
-  const validated = validateGateRequest(input);
+  const source = (input ?? {}) as Record<string, unknown>;
+  const issueKey = requireIssueKey(source.issueKey);
+  // A requester (often an agent) that sets no lifetime or uses gets the project's defaults.
+  const policy = await projectPolicy(projectKeyOf(issueKey));
+  const validated = validateGateRequest({
+    ...source,
+    ttlMinutes: source.ttlMinutes ?? policy.defaultTtlMinutes,
+    maxUses: source.maxUses ?? policy.defaultMaxUses,
+  });
   if (!validated.ok) throw new ShipGateError('INVALID_INPUT', validated.errors.join('; '));
   const evaluation = await evaluate(validated.value.issueKey, caller, now);
   const pending = createPendingGate(validated.value, {
@@ -400,9 +443,14 @@ export async function approveGate(input: unknown, caller: Caller, now = Date.now
   const issueKey = requireIssueKey(source.issueKey);
   const pending = pendingGateId ? await store.getPending(issueKey, pendingGateId) : undefined;
   if (pendingGateId && !pending) throw new ShipGateError('NOT_FOUND', 'That gate request no longer exists');
-  const request = pending
-    ? { issueKey, scope: source.scope ?? pending.scope, ttlMinutes: source.ttlMinutes ?? pending.ttlMinutes, maxUses: source.maxUses ?? pending.maxUses }
-    : { issueKey, scope: source.scope, ttlMinutes: source.ttlMinutes, maxUses: source.maxUses };
+  // A pending request keeps its terms; a direct approval without terms gets the project's defaults.
+  const policy = pending ? null : await projectPolicy(projectKeyOf(issueKey));
+  const request = {
+    issueKey,
+    scope: source.scope ?? pending?.scope,
+    ttlMinutes: source.ttlMinutes ?? pending?.ttlMinutes ?? policy?.defaultTtlMinutes,
+    maxUses: source.maxUses ?? pending?.maxUses ?? policy?.defaultMaxUses,
+  };
   const validated = validateGateRequest(request);
   if (!validated.ok) throw new ShipGateError('INVALID_INPUT', validated.errors.join('; '));
 
@@ -537,6 +585,109 @@ export async function revokeGate(input: unknown, caller: Caller, now = Date.now(
   return { gate: toGateView(revoked, now), alreadyRevoked: false };
 }
 
+/**
+ * A project admin turns down a pending gate request (often one an agent filed).
+ * The request is removed, so it can never be approved, and the denial goes into
+ * the audit chain with the admin's redacted reason. No account ID goes into the detail.
+ */
+export async function denyGateRequest(input: unknown, caller: Caller, now = Date.now()) {
+  requireUser(caller);
+  const source = (input ?? {}) as Record<string, unknown>;
+  const issueKey = requireIssueKey(source.issueKey);
+  const pendingGateId = typeof source.pendingGateId === 'string' ? source.pendingGateId : '';
+  if (!pendingGateId) throw new ShipGateError('INVALID_INPUT', 'pendingGateId is required');
+  const projectKey = projectKeyOf(issueKey);
+  if (!(await atl.currentUserCanApprove(projectKey).catch(() => false))) {
+    throw new ShipGateError('FORBIDDEN', 'Only project or Jira administrators can deny gate requests');
+  }
+  const pending = await store.getPending(issueKey, pendingGateId);
+  if (!pending) throw new ShipGateError('NOT_FOUND', 'That gate request no longer exists');
+  const reason = cleanReason(source.reason);
+  await store.deletePending(issueKey, pending.gateId);
+  await store.recordAudit(projectKey, {
+    at: now,
+    type: 'GATE_DENIED',
+    actor: caller.accountId,
+    issueKey,
+    gateId: pending.gateId,
+    detail: { scope: pending.scope, reason, via: caller.via },
+  });
+  return { denied: true, gateId: pending.gateId, issueKey, reason };
+}
+
+export interface GateInspection {
+  source: 'gate' | 'receipt';
+  verdict: GateVerdict;
+  valid: boolean;
+  message: string;
+  explanation: string;
+  steps: ReturnType<typeof gateCheckSteps>;
+  remainingUses: number | null;
+  expiresInMinutes: number | null;
+  gate: GateView | null;
+  checkedAt: number;
+}
+
+/**
+ * Checks a gate of the work item in view, by gate id or by pasted receipt, without
+ * using it. The work item is rescanned first, so a secret pasted after approval
+ * shows up as DRIFT_DETECTED right away. A receipt is checked against its own
+ * signature and against the stored gate, so an edited receipt reports
+ * INVALID_SIGNATURE. Every check is audited, like verify-release-gate.
+ */
+export async function inspectGate(input: unknown, caller: Caller, now = Date.now()): Promise<GateInspection> {
+  requireUser(caller);
+  const source = (input ?? {}) as Record<string, unknown>;
+  const issueKey = requireIssueKey(source.issueKey);
+  const receipt = typeof source.receipt === 'string' ? source.receipt.trim() : '';
+  const projectKey = projectKeyOf(issueKey);
+  const key = await store.derivedKey('gate-signing');
+
+  const report = async (verdict: GateVerdict, gate: GateRecord | null, check?: GateCheck): Promise<GateInspection> => {
+    await store.recordAudit(projectKey, {
+      at: now,
+      type: verdict === 'VALID' ? 'GATE_VERIFIED' : 'GATE_REJECTED',
+      actor: caller.accountId,
+      issueKey,
+      // A gate id from an unverified receipt is untrusted input, so only stored gates are named.
+      ...(gate ? { gateId: gate.claims.gateId } : {}),
+      detail: { verdict, via: caller.via, source: receipt ? 'receipt' : 'gate' },
+    });
+    return {
+      source: receipt ? 'receipt' : 'gate',
+      verdict,
+      valid: verdict === 'VALID',
+      message: check?.message ?? VERDICT_MESSAGES[verdict],
+      explanation: VERDICT_EXPLANATIONS[verdict],
+      steps: gateCheckSteps(verdict, { signatureChecked: !gate?.erasedAt }),
+      remainingUses: check ? check.remainingUses : null,
+      expiresInMinutes: check ? Math.max(0, Math.floor(check.expiresInMs / 60_000)) : null,
+      gate: gate ? toGateView(gate, now) : null,
+      checkedAt: now,
+    };
+  };
+
+  let gate: GateRecord;
+  if (receipt) {
+    const decoded = decodeReceipt(receipt);
+    if (!decoded) throw new ShipGateError('INVALID_INPUT', 'That is not a ShipGate receipt (expected sg1.<claims>.<signature>)');
+    if (!verifyReceiptSignature(receipt, key)) return report('INVALID_SIGNATURE', null);
+    // Signed by this site, but for another work item: say so without revealing anything about that gate.
+    if (decoded.claims.issueKey !== issueKey) return report('ISSUE_MISMATCH', null);
+    const stored = await store.getGate(issueKey, decoded.claims.gateId);
+    if (!stored) throw new ShipGateError('NOT_FOUND', 'No gate on this work item matches that receipt');
+    if (stored.signature !== decoded.signature) return report('INVALID_SIGNATURE', null);
+    gate = stored;
+  } else {
+    if (typeof source.gateId !== 'string' || !source.gateId) throw new ShipGateError('INVALID_INPUT', 'gateId or receipt is required');
+    gate = await loadGate(issueKey, source.gateId);
+  }
+
+  const evaluation = await evaluate(issueKey, caller, now);
+  const check = verifyGate(gate, { key, now, currentContextHash: evaluation.assessment.contextHash, expectedIssueKey: issueKey });
+  return report(check.verdict, gate, check);
+}
+
 // ───────────────────────── Findings lifecycle ─────────────────────────
 
 export async function markFindingRotated(input: unknown, caller: Caller, now = Date.now()) {
@@ -579,12 +730,13 @@ export async function markFindingRotated(input: unknown, caller: Caller, now = D
 
 export async function projectOverview(projectKey: string, caller: Caller, now = Date.now()) {
   requireUser(caller);
-  if (!/^[A-Z][A-Z0-9_]{1,19}$/.test(projectKey)) throw new ShipGateError('INVALID_INPUT', 'Invalid project key');
-  const [scans, gates, pending, audit] = await Promise.all([
+  requireProjectKey(projectKey);
+  const [scans, gates, pending, audit, storedPolicy] = await Promise.all([
     store.listIssueScans(projectKey),
     store.listGates(`${projectKey}-`),
     store.listPending(`${projectKey}-`),
     store.listAudit(projectKey, 25),
+    store.getProjectPolicy(projectKey),
   ]);
   const summary: ProjectSummary = summarizeProject(projectKey, scans, gates, pending, now);
   return {
@@ -595,7 +747,35 @@ export async function projectOverview(projectKey: string, caller: Caller, now = 
     // listAudit returns newest first; the chain check walks oldest to newest.
     auditChain: verifyAuditChain([...audit].reverse()),
     canApprove: await atl.currentUserCanApprove(projectKey).catch(() => false),
+    policy: {
+      ...normalizeProjectPolicy(storedPolicy),
+      updatedAt: storedPolicy?.updatedAt ?? null,
+      updatedBy: storedPolicy?.updatedBy ?? null,
+    },
+    policyOptions: POLICY_OPTIONS,
   };
+}
+
+/** Project admins change the project's release policy; every change is audited. */
+export async function saveProjectPolicy(projectKeyInput: unknown, input: unknown, caller: Caller, now = Date.now()) {
+  requireUser(caller);
+  const projectKey = requireProjectKey(projectKeyInput);
+  if (!(await atl.currentUserCanApprove(projectKey).catch(() => false))) {
+    throw new ShipGateError('FORBIDDEN', 'Only project or Jira administrators can change the ShipGate policy');
+  }
+  const validated = validateProjectPolicy(input);
+  if (!validated.ok) throw new ShipGateError('INVALID_INPUT', validated.errors.join('; '));
+  const before = await projectPolicy(projectKey);
+  const changes = policyChanges(before, validated.value);
+  if (changes.length === 0) return { policy: validated.value, changed: false, changes };
+  await store.saveProjectPolicy({ ...validated.value, projectKey, updatedAt: now, updatedBy: caller.accountId });
+  await store.recordAudit(projectKey, {
+    at: now,
+    type: 'POLICY_UPDATED',
+    actor: caller.accountId,
+    detail: { changes: changes.join('; '), ...validated.value },
+  });
+  return { policy: validated.value, changed: true, changes };
 }
 
 export async function scanProject(projectKey: string, caller: Caller, now = Date.now()) {
@@ -682,7 +862,7 @@ const adfParagraphs = (...lines: string[]) => ({
 /** Creates a realistic "leaky deploy ticket" so judges see detection in seconds. */
 export async function seedDemoIssue(projectKey: string, caller: Caller, now = Date.now()) {
   requireUser(caller);
-  if (!/^[A-Z][A-Z0-9_]{1,19}$/.test(projectKey)) throw new ShipGateError('INVALID_INPUT', 'Invalid project key');
+  requireProjectKey(projectKey);
   const description = adfParagraphs(
     'Deploy checkout-service v2.4 to production this Friday.',
     'Pipeline kept failing, so I pasted the deploy credentials here for whoever picks this up:',
