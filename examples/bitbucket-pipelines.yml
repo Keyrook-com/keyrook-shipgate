@@ -1,0 +1,30 @@
+# Example Bitbucket Pipelines configuration enforcing a Keyrook ShipGate
+# release gate before deployment.
+#
+# Configure SHIPGATE_RECEIPT as a secured deployment variable (or pass a fresh
+# receipt per manual release) and set JIRA_ISSUE_KEY for the release ticket.
+
+image: node:22-alpine
+
+pipelines:
+  custom:
+    shipgate-release:
+      - variables:
+          - name: JIRA_ISSUE_KEY
+          - name: RELEASE_SCOPE
+            default: prod-release
+            allowed-values:
+              - staging-deploy
+              - prod-release
+              - agent-pr-merge
+      - step:
+          name: Verify ShipGate release gate
+          script:
+            - node tools/inspect-receipt.mjs --receipt-env SHIPGATE_RECEIPT --issue "$JIRA_ISSUE_KEY" --scope "$RELEASE_SCOPE" --json
+      - step:
+          name: Deploy to production
+          deployment: production
+          trigger: manual
+          script:
+            - echo "ShipGate release gate verified for $JIRA_ISSUE_KEY ($RELEASE_SCOPE)."
+            - echo "Replace this step with your production deploy script."

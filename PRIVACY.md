@@ -1,6 +1,6 @@
 # Keyrook ShipGate privacy policy
 
-_Last updated: December 5, 2026_
+_Last updated: December 7, 2026_
 
 This policy explains what data the Keyrook ShipGate app ("ShipGate", "the app") processes and stores when it is installed on an Atlassian Cloud site. It is provided by Keyrook (BRICK IT ALL LLC) ("Keyrook", "we", "us").
 
@@ -21,7 +21,7 @@ To scan for secrets and calculate release readiness, ShipGate reads the followin
 - Teamwork Graph: owners of linked Confluence pages, and pull requests linked to a work item.
 - Your project permissions, to check whether you may approve a release gate.
 
-ShipGate processes this content in memory while the scan or evaluation runs. It does not keep a copy, except for the items listed in the next section.
+ShipGate processes this content in memory while the scan, evaluation, workflow validation, or pre-paste sanitization runs. Text submitted to the **Pre-paste sanitizer** is scrubbed in memory only and is never stored or logged. ShipGate does not keep copies of raw content, except for the items listed in the next section.
 
 ## What ShipGate stores
 
@@ -35,7 +35,7 @@ ShipGate stores the following in the app's Forge hosted storage for your site's 
 | Release gate request | Work item key, scope, requested lifetime and uses, a hash of the risk context, the time, and the requester's **account ID** |
 | Release gate | The same fields, plus the approver's **account ID**, a cryptographic signature, the number of uses, and, if revoked, the time, the revoker's **account ID** and the reason they typed |
 | Audit event | Time, event type, the **account ID** of the person or agent that acted, work item key, gate ID, short details with any secrets redacted (such as a denial or revocation reason, or which policy settings changed), and hash-chain values |
-| Project policy | The project's ShipGate settings (minimum score, runbook rule, default gate lifetime and uses), when they last changed, and the **account ID** of the admin who changed them |
+| Project policy | The project's ShipGate settings (minimum score, runbook rule, auto-comment alert toggle, default gate lifetime and uses), when they last changed, and the **account ID** of the admin who changed them |
 | Installation key | A random cryptographic key in Forge secret storage, used to compute fingerprints and sign gates |
 | Personal data report state | The time of the last report to Atlassian (see below) and how many accounts it covered; no account IDs |
 
@@ -46,6 +46,8 @@ Free-text fields that people type, such as a revocation or denial reason, are pa
 ## What ShipGate changes on your site
 
 - It adds the label `shipgate-secret-alert` to a work item that has an open high-severity finding.
+- If a project admin explicitly enables **Auto-comment alert on new leaks** in the project's **Policy** tab (off by default), ShipGate posts one redacted Jira comment with masked previews and rotation steps when a new high or critical secret is detected. Raw secret values are never written to comments.
+- If an admin attaches a ShipGate workflow validator to a Jira workflow transition, Jira calls ShipGate to allow or block that transition according to project policy.
 - When a user clicks **Create demo work item**, it creates one work item that contains synthetic, never-issued credentials.
 
 It does not edit, delete or move other content.

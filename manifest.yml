@@ -259,6 +259,16 @@ modules:
       icon: resource:icons;shipgate.svg
       viewportContainer: popup
 
+  jira:workflowValidator:
+    - key: shipgate-release-validator
+      name: "ShipGate: Require Ship Ready & Approved Gate"
+      description: Blocks Jira workflow transitions unless the work item has no open high/critical secrets, no unresolved blockers, meets the project Ship Confidence policy, and has a valid non-drifted release gate.
+      function: wf-release-gate-fn
+    - key: shipgate-secret-validator
+      name: "ShipGate: Block Exposed Secrets"
+      description: Blocks Jira workflow transitions when the work item has open high or critical exposed credentials that have not been rotated.
+      function: wf-secret-block-fn
+
   trigger:
     - key: jira-issue-secret-scan
       function: issue-trigger-fn
@@ -305,6 +315,10 @@ modules:
     - key: privacy-report-fn
       handler: index.onPersonalDataSchedule
       timeoutSeconds: 300
+    - key: wf-release-gate-fn
+      handler: index.validateReleaseGateTransition
+    - key: wf-secret-block-fn
+      handler: index.validateNoLeakedSecretsTransition
 
 resources:
   - key: issue-panel

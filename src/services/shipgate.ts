@@ -5,6 +5,7 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { cloudIdFrom, confluencePageAri, jiraIssueAri, projectKeyOf } from '../core/ari';
+import { buildIssueAttestation, buildProjectAttestation, type ReleaseAttestation } from '../core/attestation';
 import { verifyAuditChain } from '../core/audit';
 import { assessRelease, computeContextHash, type OpenFinding, type ShipAssessment } from '../core/context-engine';
 import {
@@ -44,6 +45,7 @@ import {
 } from '../core/gate-engine';
 import { POLICY_OPTIONS, normalizeProjectPolicy, policyChanges, toShipPolicy, validateProjectPolicy, type ProjectPolicy } from '../core/policy';
 import { summarizeProject, toGateView, type GateView, type ProjectSummary } from '../core/project-summary';
+import { sanitizeDraftText, type SanitizeResult } from '../core/sanitizer';
 import { redactText, scanText, type ScanLocation, type SecretFinding } from '../core/secret-scanner';
 import { adfToText, storageToText } from '../core/text-extract';
 import * as atl from './atlassian';
@@ -798,10 +800,25 @@ export async function scanProject(projectKey: string, caller: Caller, now = Date
   return { scannedIssues, newFindings };
 }
 
-/** Adds the alert label and an audit event for new findings on an issue. */
+/** Adds the alert label, optional redacted warning comment, and an audit event for new findings on an issue. */
 async function flagIssue(scan: IssueScan, actor: string, now: number): Promise<void> {
   if (!(scan.issue.fields.labels ?? []).includes(ALERT_LABEL)) {
     await atl.addIssueLabel(scan.record.issueKey, ALERT_LABEL).catch(() => undefined);
+  }
+  const highOrCritical = scan.newFindings.filter((f) => f.severity === 'CRITICAL' || f.severity === 'HIGH');
+  if (highOrCritical.length > 0) {
+    const policy = await projectPolicy(scan.record.projectKey);
+    if (policy.autoCommentOnLeak) {
+      const lines = [
+        `Keyrook ShipGate detected ${highOrCritical.length} newly exposed ${highOrCritical.length === 1 ? 'credential' : 'credentials'} on ${scan.record.issueKey}:`,
+        ...highOrCritical.slice(0, 5).map((f) => {
+          const rem = withCurrentRemediation(f).remediation;
+          return `• [${f.severity}] ${f.ruleName} (${f.maskedPreview}): ${rem ?? 'Rotate this credential at its issuer.'}`;
+        }),
+        'Deleting text from Jira does not un-leak a secret. Rotate the credential at its issuer, then click Mark rotated in the ShipGate panel.',
+      ];
+      await atl.addIssueComment('app', scan.record.issueKey, adfParagraphs(...lines)).catch(() => undefined);
+    }
   }
   await store.recordAudit(scan.record.projectKey, {
     at: now,
@@ -813,6 +830,102 @@ async function flagIssue(scan: IssueScan, actor: string, now: number): Promise<v
       rules: [...new Set(scan.newFindings.map((f) => f.ruleId))].join(','),
       highestSeverity: scan.newFindings[0]?.severity ?? null,
     },
+  });
+}
+
+// ───────────────────── Workflow validators & tools ──────────────────────
+
+export type WorkflowValidatorMode = 'release-gate' | 'secrets-only';
+
+/**
+ * Enforces ShipGate policy directly on Jira workflow transitions.
+ * Fails closed without echoing raw secrets or stack details.
+ */
+export async function validateWorkflowTransition(
+  issueKeyInput: unknown,
+  mode: WorkflowValidatorMode,
+  now = Date.now(),
+): Promise<{ result: boolean; errorMessage?: string }> {
+  if (!isIssueKey(issueKeyInput)) {
+    return { result: false, errorMessage: 'ShipGate could not identify the work item key for this transition.' };
+  }
+  const caller: Caller = { accountId: 'app', principal: 'app', via: 'trigger' };
+  try {
+    if (mode === 'secrets-only') {
+      const scan = await scanIssue(issueKeyInput, caller, now);
+      const blocking = openFindings(scan.record.findings).filter((f) => f.severity === 'CRITICAL' || f.severity === 'HIGH');
+      if (blocking.length === 0) return { result: true };
+      const top = blocking[0]!;
+      return {
+        result: false,
+        errorMessage: `ShipGate blocked this transition: ${blocking.length} open high/critical secret${blocking.length === 1 ? '' : 's'} on ${issueKeyInput} (${top.ruleName} ${top.maskedPreview}). Rotate and click Mark rotated in the ShipGate panel.`,
+      };
+    }
+
+    const evaluation = await evaluate(issueKeyInput, caller, now);
+    if (evaluation.assessment.verdict === 'SHIP_READY') return { result: true };
+    const reason = evaluation.assessment.reasons[0] ?? 'Release gate approval is required.';
+    return {
+      result: false,
+      errorMessage: `ShipGate blocked this transition (${evaluation.assessment.score}/100, ${evaluation.assessment.verdict}): ${reason} Open the ShipGate panel to resolve.`,
+    };
+  } catch {
+    return {
+      result: false,
+      errorMessage: `ShipGate could not verify ${issueKeyInput} for this transition. Open the ShipGate panel and retry.`,
+    };
+  }
+}
+
+/** Pure in-memory pre-paste sanitizer: stores nothing, logs nothing. */
+export async function sanitizeDraft(textInput: unknown, caller: Caller): Promise<SanitizeResult> {
+  requireUser(caller);
+  if (typeof textInput !== 'string') throw new ShipGateError('INVALID_INPUT', 'Text to sanitize is required');
+  return sanitizeDraftText(textInput);
+}
+
+/** Generates a synthetic leaky log snippet for trying the pre-paste sanitizer without real credentials. */
+export async function sampleSanitizeDraft(caller: Caller): Promise<{ sample: string }> {
+  requireUser(caller);
+  const sample = [
+    '# Sample deployment error log (synthetic values, never issued by any provider)',
+    `AWS_ACCESS_KEY_ID=AKIA${syntheticCredential(16, UPPER)}`,
+    `GITHUB_TOKEN=ghp_${syntheticCredential(36)}`,
+    `DATABASE_URL=postgres://deploy:${syntheticCredential(20)}@checkout-db.internal:5432/checkout`,
+    'Error: migration timed out on step 3/5 (retry with increased pool timeout).',
+  ].join('\n');
+  return { sample };
+}
+
+/** Portable Markdown + JSON release attestation for a single Jira work item. */
+export async function issueAttestation(issueKeyInput: unknown, caller: Caller, now = Date.now()): Promise<ReleaseAttestation> {
+  requireUser(caller);
+  const evaluation = await evaluate(issueKeyInput, caller, now);
+  const audit = await store.listAudit(evaluation.issue.projectKey, 25);
+  return buildIssueAttestation({
+    issueKey: evaluation.issue.key,
+    projectKey: evaluation.issue.projectKey,
+    summary: evaluation.issue.summary,
+    assessment: evaluation.assessment,
+    findings: evaluation.findings,
+    gates: evaluation.gates,
+    policy: evaluation.policy,
+    auditChain: verifyAuditChain([...audit].reverse()),
+    auditHeadHash: audit[0]?.hash ?? null,
+    generatedAt: now,
+  });
+}
+
+/** Portable Markdown + JSON compliance snapshot for an entire Jira project. */
+export async function projectAttestation(projectKey: string, caller: Caller, now = Date.now()): Promise<ReleaseAttestation> {
+  const overview = await projectOverview(projectKey, caller, now);
+  return buildProjectAttestation({
+    summary: overview.summary,
+    policy: overview.policy,
+    gates: overview.gates,
+    audit: overview.audit,
+    auditChain: overview.auditChain,
+    generatedAt: now,
   });
 }
 

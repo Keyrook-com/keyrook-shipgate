@@ -33,7 +33,13 @@ const policy = (overrides: Partial<ProjectPolicy> = {}): ProjectPolicy => ({ ...
 
 describe('project policy', () => {
   it('defaults to exactly the built-in scoring', () => {
-    expect(DEFAULT_PROJECT_POLICY).toEqual({ minShipScore: 70, requireRunbook: true, defaultTtlMinutes: 60, defaultMaxUses: 1 });
+    expect(DEFAULT_PROJECT_POLICY).toEqual({
+      minShipScore: 70,
+      requireRunbook: true,
+      defaultTtlMinutes: 60,
+      defaultMaxUses: 1,
+      autoCommentOnLeak: false,
+    });
     expect(toShipPolicy(DEFAULT_PROJECT_POLICY)).toEqual(DEFAULT_POLICY);
     expect(normalizeProjectPolicy(undefined)).toEqual(DEFAULT_PROJECT_POLICY);
   });
@@ -43,6 +49,9 @@ describe('project policy', () => {
       for (const defaultTtlMinutes of POLICY_OPTIONS.defaultTtlMinutes) {
         for (const defaultMaxUses of POLICY_OPTIONS.defaultMaxUses) {
           expect(validateProjectPolicy({ minShipScore, requireRunbook: false, defaultTtlMinutes, defaultMaxUses }).ok).toBe(true);
+          expect(
+            validateProjectPolicy({ minShipScore, requireRunbook: false, defaultTtlMinutes, defaultMaxUses, autoCommentOnLeak: true }).ok,
+          ).toBe(true);
         }
       }
     }
@@ -55,6 +64,7 @@ describe('project policy', () => {
       { ...DEFAULT_PROJECT_POLICY, defaultTtlMinutes: 1440 },
       { ...DEFAULT_PROJECT_POLICY, defaultMaxUses: 2 },
       { ...DEFAULT_PROJECT_POLICY, defaultMaxUses: 10 },
+      { ...DEFAULT_PROJECT_POLICY, autoCommentOnLeak: 'yes' },
     ];
     for (const input of rejected) expect(validateProjectPolicy(input).ok).toBe(false);
     expect(validateProjectPolicy(null)).toMatchObject({ ok: false, errors: expect.arrayContaining([expect.stringMatching(/minShipScore/)]) });
@@ -62,12 +72,16 @@ describe('project policy', () => {
   });
 
   it('reads damaged stored records field by field', () => {
-    expect(normalizeProjectPolicy({ minShipScore: 90, requireRunbook: 'no', defaultTtlMinutes: 7, defaultMaxUses: 5, extra: true })).toEqual({
+    expect(
+      normalizeProjectPolicy({ minShipScore: 90, requireRunbook: 'no', defaultTtlMinutes: 7, defaultMaxUses: 5, autoCommentOnLeak: 'bad', extra: true }),
+    ).toEqual({
       minShipScore: 90,
       requireRunbook: true,
       defaultTtlMinutes: 60,
       defaultMaxUses: 5,
+      autoCommentOnLeak: false,
     });
+    expect(normalizeProjectPolicy({ autoCommentOnLeak: true }).autoCommentOnLeak).toBe(true);
   });
 
   it('raises the bar for Ship ready with minShipScore', () => {
@@ -92,7 +106,11 @@ describe('project policy', () => {
 
   it('lists what changed for the audit trail', () => {
     expect(policyChanges(policy(), policy())).toEqual([]);
-    expect(policyChanges(policy(), policy({ minShipScore: 80, requireRunbook: false }))).toEqual(['minShipScore 70 → 80', 'requireRunbook on → off']);
+    expect(policyChanges(policy(), policy({ minShipScore: 80, requireRunbook: false, autoCommentOnLeak: true }))).toEqual([
+      'minShipScore 70 → 80',
+      'requireRunbook on → off',
+      'autoCommentOnLeak off → on',
+    ]);
   });
 });
 

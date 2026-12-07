@@ -4,6 +4,7 @@
  */
 import React, { useState } from 'react';
 import ForgeReconciler, {
+  BarChart,
   Box,
   Button,
   ButtonGroup,
@@ -32,14 +33,18 @@ import ForgeReconciler, {
   TabPanel,
   Tabs,
   Text,
+  TextArea,
   Toggle,
   Tooltip,
   xcss,
 } from '@forge/react';
+import type { ReleaseAttestation } from '../core/attestation';
 import type { AuditEvent } from '../core/audit';
 import type { ProjectPolicy } from '../core/policy';
+import type { SanitizeResult } from '../core/sanitizer';
 import type { projectOverview } from '../services/shipgate';
 import {
+  AttestationModal,
   FindingStatus,
   GateLozenge,
   LoadError,
@@ -47,9 +52,11 @@ import {
   MASKED_NOTE,
   Person,
   ReasonModal,
+  RotationSteps,
   SeverityLozenge,
   call,
   flag,
+  inputValue,
   relativeTime,
   scopeLabel,
   useMutation,
@@ -68,6 +75,16 @@ const card = xcss({
   borderStyle: 'solid',
   borderWidth: 'border.width',
   minWidth: '180px',
+});
+
+const chartCard = xcss({
+  padding: 'space.200',
+  borderRadius: 'border.radius',
+  borderColor: 'color.border',
+  borderStyle: 'solid',
+  borderWidth: 'border.width',
+  flexGrow: 1,
+  minWidth: '300px',
 });
 
 const AUDIT_LABEL: Record<AuditEvent['type'], string> = {
@@ -155,6 +172,7 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
     requireRunbook: data.policy.requireRunbook,
     defaultTtlMinutes: data.policy.defaultTtlMinutes,
     defaultMaxUses: data.policy.defaultMaxUses,
+    autoCommentOnLeak: data.policy.autoCommentOnLeak,
   });
   const scoreOptions = numberOptions(data.policyOptions.minShipScore);
   const ttlOptions = numberOptions(data.policyOptions.defaultTtlMinutes, ' minutes');
@@ -164,7 +182,8 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
     draft.minShipScore !== data.policy.minShipScore ||
     draft.requireRunbook !== data.policy.requireRunbook ||
     draft.defaultTtlMinutes !== data.policy.defaultTtlMinutes ||
-    draft.defaultMaxUses !== data.policy.defaultMaxUses;
+    draft.defaultMaxUses !== data.policy.defaultMaxUses ||
+    draft.autoCommentOnLeak !== data.policy.autoCommentOnLeak;
 
   const save = async () => {
     const result = await run('save-policy', () => call<{ changed: boolean }>('saveProjectPolicy', { policy: draft }), 'Policy saved');
@@ -199,6 +218,19 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
               isDisabled={readOnly}
               isChecked={draft.requireRunbook}
               onChange={() => setDraft({ ...draft, requireRunbook: !draft.requireRunbook })}
+            />
+          </PolicyField>
+          <PolicyField
+            id="policy-auto-comment"
+            label="Auto-comment alert on new leaks"
+            help="When on, ShipGate posts a redacted Jira comment with rotation steps when a new high or critical secret appears. Raw secrets are never echoed."
+          >
+            <Toggle
+              id="policy-auto-comment"
+              label="Auto-comment alert on new leaks"
+              isDisabled={readOnly}
+              isChecked={draft.autoCommentOnLeak}
+              onChange={() => setDraft({ ...draft, autoCommentOnLeak: !draft.autoCommentOnLeak })}
             />
           </PolicyField>
         </Stack>
@@ -240,6 +272,124 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
           </Text>
         )}
       </Inline>
+      <SectionMessage appearance="discovery" title="Native Jira workflow enforcement">
+        <Text>
+          Want Jira itself to block unsafe transitions? In Project settings → Workflows, edit any transition (for example, Ready for Release or
+          Done) and add a validator: either ShipGate: Block Exposed Secrets or ShipGate: Require Ship Ready & Approved Gate.
+        </Text>
+      </SectionMessage>
+    </Stack>
+  );
+}
+
+// ───────────────────────── Pre-paste sanitizer ─────────────────────────
+
+function SanitizeTab() {
+  const { busy, run } = useMutation();
+  const [raw, setRaw] = useState('');
+  const [result, setResult] = useState<SanitizeResult | null>(null);
+
+  const sanitize = async () => {
+    const out = await run('sanitize', () => call<SanitizeResult>('sanitizeDraft', { text: raw }));
+    if (out) setResult(out);
+  };
+
+  const loadSample = async () => {
+    const out = await run('sample', () => call<{ sample: string }>('getSanitizeSample'));
+    if (out) {
+      setRaw(out.sample);
+      setResult(null);
+    }
+  };
+
+  const clear = () => {
+    setRaw('');
+    setResult(null);
+  };
+
+  return (
+    <Stack space="space.200">
+      <SectionMessage appearance="information" title="Scrub secrets before you paste">
+        <Text>
+          Paste logs, stack traces, or .env snippets here before posting them to Jira or Confluence. ShipGate replaces every detected secret
+          with a safe placeholder in memory only: nothing is saved to Forge storage or written to Jira.
+        </Text>
+      </SectionMessage>
+      <Stack space="space.100">
+        <Label labelFor="shipgate-sanitize-input">Draft text to sanitize</Label>
+        <TextArea
+          id="shipgate-sanitize-input"
+          isMonospaced
+          minimumRows={6}
+          resize="vertical"
+          spellCheck={false}
+          placeholder="Paste a deployment log, stack trace, or config snippet here…"
+          value={raw}
+          onChange={(e) => setRaw(inputValue(e))}
+        />
+        <ButtonGroup label="Sanitizer actions">
+          <Button appearance="primary" isDisabled={busy !== null || raw.trim().length === 0} onClick={() => void sanitize()}>
+            {busy === 'sanitize' ? 'Sanitizing…' : 'Sanitize text'}
+          </Button>
+          <Button appearance="subtle" isDisabled={busy !== null} onClick={() => void loadSample()}>
+            {busy === 'sample' ? 'Loading…' : 'Load synthetic sample'}
+          </Button>
+          <Button appearance="subtle" isDisabled={busy !== null || (raw.length === 0 && result === null)} onClick={clear}>
+            Clear
+          </Button>
+        </ButtonGroup>
+      </Stack>
+
+      {result ? (
+        <Stack space="space.150">
+          {result.findingsCount === 0 ? (
+            <SectionMessage appearance="success" title="No secrets detected">
+              <Text>{`Checked ${result.scannedChars} characters across all 32 secret detectors. Safe to paste into Jira or Confluence.`}</Text>
+            </SectionMessage>
+          ) : (
+            <SectionMessage
+              appearance="warning"
+              title={`Scrubbed ${result.totalOccurrences} secret occurrence${result.totalOccurrences === 1 ? '' : 's'} (${result.findingsCount} distinct)`}
+            >
+              <Text>
+                Copy the redacted snippet below instead of the original text.
+                {result.truncated ? ' Input exceeded 50,000 characters and was truncated before scanning.' : ''}
+              </Text>
+            </SectionMessage>
+          )}
+
+          {result.findingsCount > 0 ? (
+            <>
+              <Stack space="space.075">
+                <Heading size="small">Safe to paste</Heading>
+                <CodeBlock language="text" text={result.sanitizedText} shouldWrapLongLines />
+              </Stack>
+              <DynamicTable
+                head={{
+                  cells: [
+                    { key: 'severity', content: 'Severity' },
+                    { key: 'rule', content: 'Detector' },
+                    { key: 'value', content: 'Masked value' },
+                    { key: 'line', content: 'Line' },
+                    { key: 'hits', content: 'Occurrences' },
+                  ],
+                }}
+                rows={result.findings.map((f) => ({
+                  key: f.id,
+                  cells: [
+                    { key: 'severity', content: <SeverityLozenge severity={f.severity} /> },
+                    { key: 'rule', content: f.ruleName },
+                    { key: 'value', content: <Code>{f.maskedPreview}</Code> },
+                    { key: 'line', content: String(f.line) },
+                    { key: 'hits', content: String(f.occurrences) },
+                  ],
+                }))}
+              />
+              <RotationSteps findings={result.findings.map((f) => ({ ...f, status: 'OPEN' as const }))} />
+            </>
+          ) : null}
+        </Stack>
+      ) : null}
     </Stack>
   );
 }
@@ -406,6 +556,7 @@ function ProjectPage() {
   const { data, error, loading, reload } = useResolverData<Overview>('getProjectOverview');
   const { busy, run } = useMutation();
   const [confirmSeed, setConfirmSeed] = useState(false);
+  const [attestation, setAttestation] = useState<ReleaseAttestation | null>(null);
   const [tab, setTab] = useState(0);
 
   if (!data) return loading ? <Loading label="Loading project hygiene…" /> : <LoadError message={error ?? 'No data'} />;
@@ -431,11 +582,25 @@ function ProjectPage() {
     if (result) refresh();
   };
 
+  const exportCompliance = async () => {
+    const result = await run('attest-project', () => call<ReleaseAttestation>('getProjectAttestation'));
+    if (result) setAttestation(result);
+  };
+
   const chartData = [
     { severity: 'Critical', count: open.CRITICAL },
     { severity: 'High', count: open.HIGH },
     { severity: 'Medium', count: open.MEDIUM },
   ].filter((d) => d.count > 0);
+
+  const showPostureChart = summary.issuesScanned > 0 || data.gates.length > 0 || data.pending.length > 0;
+  const postureData = [
+    { metric: 'Clean items', count: Math.max(0, summary.issuesScanned - summary.issuesWithOpenFindings) },
+    { metric: 'Exposed items', count: summary.issuesWithOpenFindings },
+    { metric: 'Rotated secrets', count: summary.rotatedFindings },
+    { metric: 'Active gates', count: summary.gates.ACTIVE },
+    { metric: 'Pending gates', count: summary.gates.pending },
+  ];
 
   return (
     <Stack space="space.300">
@@ -510,17 +675,34 @@ function ProjectPage() {
         </Stat>
       </Inline>
 
-      {chartData.length > 0 ? (
-        <Box xcss={card}>
-          <DonutChart
-            title="Open secrets by severity"
-            data={chartData}
-            colorAccessor="severity"
-            valueAccessor="count"
-            labelAccessor="severity"
-            height={260}
-          />
-        </Box>
+      {showPostureChart || chartData.length > 0 ? (
+        <Inline space="space.200" shouldWrap alignBlock="stretch">
+          {showPostureChart ? (
+            <Box xcss={chartCard}>
+              <BarChart
+                title="Project release posture"
+                subtitle="Live secret hygiene and release gate activity"
+                data={postureData}
+                xAccessor="metric"
+                yAccessor="count"
+                colorAccessor="metric"
+                height={260}
+              />
+            </Box>
+          ) : null}
+          {chartData.length > 0 ? (
+            <Box xcss={chartCard}>
+              <DonutChart
+                title="Open secrets by severity"
+                data={chartData}
+                colorAccessor="severity"
+                valueAccessor="count"
+                labelAccessor="severity"
+                height={260}
+              />
+            </Box>
+          ) : null}
+        </Inline>
       ) : null}
 
       <Tabs id="shipgate-project-tabs" selected={tab} onChange={(index: number) => setTab(index)}>
@@ -528,6 +710,7 @@ function ProjectPage() {
           <Tab>Riskiest work items</Tab>
           <Tab>Recent findings</Tab>
           <Tab>{`Release gates (${summary.gates.ACTIVE} active, ${summary.gates.pending} waiting)`}</Tab>
+          <Tab>Pre-paste sanitizer</Tab>
           <Tab>Audit trail</Tab>
           <Tab>Policy</Tab>
           <Tab>MCP & agents</Tab>
@@ -629,7 +812,19 @@ function ProjectPage() {
 
         <TabPanel>
           <Box paddingBlock="space.150">
+            <SanitizeTab />
+          </Box>
+        </TabPanel>
+
+        <TabPanel>
+          <Box paddingBlock="space.150">
             <Stack space="space.150">
+              <Inline spread="space-between" alignBlock="center" shouldWrap>
+                <Text color="color.text.subtle">Tamper-evident SHA-256 hash chain for {summary.projectKey}</Text>
+                <Button appearance="subtle" isDisabled={busy !== null} onClick={() => void exportCompliance()}>
+                  {busy === 'attest-project' ? 'Building…' : 'Export compliance report'}
+                </Button>
+              </Inline>
               {data.auditChain.ok ? (
                 <SectionMessage appearance="success" title="Audit chain verified">
                   <Text>
@@ -665,7 +860,7 @@ function ProjectPage() {
                       key: 'actor',
                       content: <Person accountId={e.actor} />,
                     },
-                    { key: 'issue', content: e.issueKey ? <IssueLink issueKey={e.issueKey} /> : <Text>—</Text> },
+                    { key: 'issue', content: e.issueKey ? <IssueLink issueKey={e.issueKey} /> : <Text>-</Text> },
                     { key: 'detail', content: auditDetail(e) },
                   ],
                 }))}
@@ -711,6 +906,14 @@ function ProjectPage() {
               </ButtonGroup>
             </ModalFooter>
           </Modal>
+        ) : null}
+        {attestation ? (
+          <AttestationModal
+            title={`Compliance snapshot: ${summary.projectKey}`}
+            subtitle="Copy into a Confluence audit page, release summary, or compliance evidence packet."
+            attestation={attestation}
+            onClose={() => setAttestation(null)}
+          />
         ) : null}
       </ModalTransition>
     </Stack>

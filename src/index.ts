@@ -3,6 +3,7 @@
  */
 export { handler as resolver } from './resolvers';
 export { onJiraIssueEvent, onConfluencePageEvent, onPersonalDataSchedule } from './triggers';
+export { validateReleaseGateTransition, validateNoLeakedSecretsTransition } from './validators';
 export {
   evaluateReleaseReadiness,
   scanIssueAndDocs,

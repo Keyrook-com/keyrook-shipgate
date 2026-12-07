@@ -30,6 +30,8 @@ export interface ProjectPolicy {
   defaultTtlMinutes: DefaultTtlMinutes;
   /** Uses of a requested gate when the requester does not set them. */
   defaultMaxUses: DefaultMaxUses;
+  /** When true, ShipGate posts a redacted warning comment on newly detected high/critical leaks. */
+  autoCommentOnLeak: boolean;
 }
 
 /** What is stored at `policy:<PROJECT>`. `updatedBy` is an account ID, so the personal data sweep covers it. */
@@ -44,14 +46,15 @@ export const DEFAULT_PROJECT_POLICY: Readonly<ProjectPolicy> = Object.freeze({
   requireRunbook: true,
   defaultTtlMinutes: 60,
   defaultMaxUses: 1,
+  autoCommentOnLeak: false,
 });
 
 const oneOf = <T extends number>(options: readonly T[], value: unknown): value is T =>
   typeof value === 'number' && (options as readonly number[]).includes(value);
 
-const POLICY_FIELDS = ['minShipScore', 'requireRunbook', 'defaultTtlMinutes', 'defaultMaxUses'] as const;
+const POLICY_FIELDS = ['minShipScore', 'requireRunbook', 'defaultTtlMinutes', 'defaultMaxUses', 'autoCommentOnLeak'] as const;
 
-/** Strict validation for a save: every field must be present and one of the offered values. */
+/** Strict validation for a save: every required field must be one of the offered values. */
 export function validateProjectPolicy(input: unknown): { ok: true; value: ProjectPolicy } | { ok: false; errors: string[] } {
   const source = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
   const errors: string[] = [];
@@ -59,6 +62,9 @@ export function validateProjectPolicy(input: unknown): { ok: true; value: Projec
   if (typeof source.requireRunbook !== 'boolean') errors.push('requireRunbook must be true or false');
   if (!oneOf(DEFAULT_TTL_OPTIONS, source.defaultTtlMinutes)) errors.push(`defaultTtlMinutes must be one of ${DEFAULT_TTL_OPTIONS.join(', ')}`);
   if (!oneOf(DEFAULT_USES_OPTIONS, source.defaultMaxUses)) errors.push(`defaultMaxUses must be one of ${DEFAULT_USES_OPTIONS.join(', ')}`);
+  if (source.autoCommentOnLeak !== undefined && typeof source.autoCommentOnLeak !== 'boolean') {
+    errors.push('autoCommentOnLeak must be true or false');
+  }
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
@@ -67,6 +73,7 @@ export function validateProjectPolicy(input: unknown): { ok: true; value: Projec
       requireRunbook: source.requireRunbook as boolean,
       defaultTtlMinutes: source.defaultTtlMinutes as DefaultTtlMinutes,
       defaultMaxUses: source.defaultMaxUses as DefaultMaxUses,
+      autoCommentOnLeak: typeof source.autoCommentOnLeak === 'boolean' ? source.autoCommentOnLeak : DEFAULT_PROJECT_POLICY.autoCommentOnLeak,
     },
   };
 }
@@ -79,6 +86,7 @@ export function normalizeProjectPolicy(stored: unknown): ProjectPolicy {
     requireRunbook: typeof source.requireRunbook === 'boolean' ? source.requireRunbook : DEFAULT_PROJECT_POLICY.requireRunbook,
     defaultTtlMinutes: oneOf(DEFAULT_TTL_OPTIONS, source.defaultTtlMinutes) ? source.defaultTtlMinutes : DEFAULT_PROJECT_POLICY.defaultTtlMinutes,
     defaultMaxUses: oneOf(DEFAULT_USES_OPTIONS, source.defaultMaxUses) ? source.defaultMaxUses : DEFAULT_PROJECT_POLICY.defaultMaxUses,
+    autoCommentOnLeak: typeof source.autoCommentOnLeak === 'boolean' ? source.autoCommentOnLeak : DEFAULT_PROJECT_POLICY.autoCommentOnLeak,
   };
 }
 

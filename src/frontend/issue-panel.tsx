@@ -35,8 +35,10 @@ import ForgeReconciler, {
   User,
   xcss,
 } from '@forge/react';
+import type { ReleaseAttestation } from '../core/attestation';
 import type { inspectGate, issuePanelState } from '../services/shipgate';
 import {
+  AttestationModal,
   FindingStatus,
   GateLozenge,
   LoadError,
@@ -617,22 +619,36 @@ function ContextTab({ state }: { state: PanelState }) {
 
 function IssuePanel() {
   const { data, error, loading, reload } = useResolverData<PanelState>('getIssueState');
+  const { busy, run } = useMutation();
+  const [attestation, setAttestation] = useState<ReleaseAttestation | null>(null);
   if (!data) return loading ? <Loading label="Scanning this work item…" /> : <LoadError message={error ?? 'No data'} />;
 
   const openCount = data.findings.filter((f) => f.status === 'OPEN').length;
   const activeGates = data.gates.filter((g) => g.lifecycle === 'ACTIVE').length;
   const refresh = () => void reload();
 
+  const exportAttestation = async () => {
+    const result = await run('attest', () => call<ReleaseAttestation>('getIssueAttestation'));
+    if (result) setAttestation(result);
+  };
+
   return (
     <Stack space="space.200">
       <ScoreSummary state={data} />
-      <Inline spread="space-between" alignBlock="center">
+      <Inline spread="space-between" alignBlock="center" shouldWrap>
         <Text color="color.text.subtlest" size="small">
           Checked {relativeTime(data.evaluatedAt)}
         </Text>
-        <Button appearance="subtle" spacing="compact" iconBefore="refresh" isDisabled={loading} onClick={refresh}>
-          {loading ? 'Rescanning…' : 'Rescan'}
-        </Button>
+        <ButtonGroup label="Panel actions">
+          <Tooltip content="Generate a copy-ready Markdown and JSON release attestation for PRs, Confluence, or audits">
+            <Button appearance="subtle" spacing="compact" isDisabled={busy !== null} onClick={() => void exportAttestation()}>
+              {busy === 'attest' ? 'Building…' : 'Export attestation'}
+            </Button>
+          </Tooltip>
+          <Button appearance="subtle" spacing="compact" iconBefore="refresh" isDisabled={loading} onClick={refresh}>
+            {loading ? 'Rescanning…' : 'Rescan'}
+          </Button>
+        </ButtonGroup>
       </Inline>
       {error ? <LoadError message={error} /> : null}
       <Tabs id="shipgate-issue-tabs">
@@ -657,6 +673,16 @@ function IssuePanel() {
           </Box>
         </TabPanel>
       </Tabs>
+      <ModalTransition>
+        {attestation ? (
+          <AttestationModal
+            title={`Release attestation: ${data.issue.key}`}
+            subtitle="Copy into a pull request description, Confluence release page, or SOC2 / ISO 27001 change record."
+            attestation={attestation}
+            onClose={() => setAttestation(null)}
+          />
+        ) : null}
+      </ModalTransition>
     </Stack>
   );
 }

@@ -1,0 +1,55 @@
+# Example GitHub Actions workflow using a Keyrook ShipGate release gate receipt.
+# Copy into .github/workflows/shipgate-deploy.yml and adapt the deploy step.
+#
+# How it works:
+# 1. A project admin approves a time-boxed release gate inside Jira (ShipGate panel).
+# 2. The signed `sg1.<payload>.<sig>` receipt is passed to this workflow (or an
+#    Atlassian MCP coding agent verifies and consumes the gate directly via
+#    `consume-release-gate` before opening or merging the release PR).
+# 3. `tools/inspect-receipt.mjs` fails closed if the receipt is missing, expired,
+#    bound to a different Jira work item, or bound to the wrong scope.
+
+name: ShipGate Release Preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_key:
+        description: 'Jira work item key (e.g. SHIP-42)'
+        required: true
+        type: string
+      scope:
+        description: 'Release gate scope'
+        required: true
+        default: 'prod-release'
+        type: choice
+        options:
+          - staging-deploy
+          - prod-release
+          - agent-pr-merge
+
+jobs:
+  verify-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify ShipGate release receipt (fail closed)
+        env:
+          SHIPGATE_RECEIPT: ${{ secrets.SHIPGATE_RECEIPT }}
+        run: |
+          node tools/inspect-receipt.mjs \
+            --receipt-env SHIPGATE_RECEIPT \
+            --issue "${{ inputs.issue_key }}" \
+            --scope "${{ inputs.scope }}"
+
+      - name: Deploy release
+        run: |
+          echo "ShipGate receipt verified for ${{ inputs.issue_key }} (${{ inputs.scope }})."
+          echo "Replace this step with your deployment command."

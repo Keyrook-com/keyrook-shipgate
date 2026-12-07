@@ -6,8 +6,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, showFlag } from '@forge/bridge';
 import {
+  Box,
   Button,
   ButtonGroup,
+  CodeBlock,
   Label,
   List,
   ListItem,
@@ -20,10 +22,15 @@ import {
   SectionMessage,
   Spinner,
   Stack,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
   Textfield,
   User,
 } from '@forge/react';
+import type { ReleaseAttestation } from '../core/attestation';
 import type { Verdict } from '../core/context-engine';
 import type { Severity } from '../core/detectors';
 import { ROTATE_STEP, type StoredFinding } from '../core/findings';
@@ -272,8 +279,53 @@ export function ReasonModal(props: {
 
 /** An account ID as stored by ShipGate: a person, the app itself, or an erased closed account. */
 export function Person({ accountId }: { accountId: string | undefined }) {
-  if (!accountId) return <Text>—</Text>;
+  if (!accountId) return <Text>-</Text>;
   if (accountId === ERASED_ACCOUNT) return <Text color="color.text.subtle">Closed account</Text>;
   if (AUTOMATED_ACTORS.has(accountId)) return <Text>ShipGate automation</Text>;
   return <User accountId={accountId} />;
+}
+
+/** Displays a copy-ready Markdown + JSON attestation generated from live Jira/Forge state. */
+export function AttestationModal(props: {
+  title: string;
+  subtitle: string;
+  attestation: ReleaseAttestation;
+  onClose: () => void;
+}) {
+  return (
+    <Modal onClose={props.onClose} width="large">
+      <ModalHeader>
+        <ModalTitle>{props.title}</ModalTitle>
+      </ModalHeader>
+      <ModalBody>
+        <Stack space="space.150">
+          <Text color="color.text.subtle">{props.subtitle}</Text>
+          <Tabs id="shipgate-attestation-tabs">
+            <TabList>
+              <Tab>Markdown (PR / Confluence)</Tab>
+              <Tab>JSON (Compliance / CI)</Tab>
+            </TabList>
+            <TabPanel>
+              <Box paddingBlock="space.100">
+                <CodeBlock language="markdown" text={props.attestation.markdown} shouldWrapLongLines />
+              </Box>
+            </TabPanel>
+            <TabPanel>
+              <Box paddingBlock="space.100">
+                <CodeBlock language="json" text={props.attestation.json} shouldWrapLongLines />
+              </Box>
+            </TabPanel>
+          </Tabs>
+          <Text size="small" color="color.text.subtlest">
+            {`Generated ${props.attestation.generatedAt}. Contains only masked previews and SHA-256 chain hashes, never raw secrets.`}
+          </Text>
+        </Stack>
+      </ModalBody>
+      <ModalFooter>
+        <Button appearance="primary" onClick={props.onClose}>
+          Done
+        </Button>
+      </ModalFooter>
+    </Modal>
+  );
 }

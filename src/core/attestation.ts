@@ -1,0 +1,158 @@
+/**
+ * Portable, zero-secret Release Attestation builder for PR descriptions,
+ * Confluence release notes, and SOC2 / ISO 27001 compliance trails.
+ */
+import type { AuditEvent, ChainCheck } from './audit';
+import type { ShipAssessment } from './context-engine';
+import type { StoredFinding } from './findings';
+import type { GateView, ProjectSummary } from './project-summary';
+import type { ProjectPolicy } from './policy';
+
+export interface ReleaseAttestation {
+  generatedAt: string;
+  markdown: string;
+  json: string;
+}
+
+export interface IssueAttestationInput {
+  issueKey: string;
+  projectKey: string;
+  summary: string;
+  assessment: ShipAssessment;
+  findings: readonly StoredFinding[];
+  gates: readonly GateView[];
+  policy: ProjectPolicy;
+  auditChain: ChainCheck;
+  auditHeadHash: string | null;
+  generatedAt: number;
+}
+
+export interface ProjectAttestationInput {
+  summary: ProjectSummary;
+  policy: ProjectPolicy;
+  gates: readonly GateView[];
+  audit: readonly AuditEvent[];
+  auditChain: ChainCheck;
+  generatedAt: number;
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAttestation {
+  const generatedAt = iso(input.generatedAt);
+  const openCount = input.findings.filter((f) => f.status === 'OPEN').length;
+  const rotatedCount = input.findings.filter((f) => f.status === 'ROTATED').length;
+  const activeGate = input.gates.find((g) => g.lifecycle === 'ACTIVE') ?? null;
+
+  const payload = {
+    schema: 'keyrook-shipgate/attestation/v1',
+    generatedAt,
+    workItem: {
+      key: input.issueKey,
+      projectKey: input.projectKey,
+      summary: input.summary,
+    },
+    readiness: {
+      score: input.assessment.score,
+      verdict: input.assessment.verdict,
+      contextHash: input.assessment.contextHash,
+      twgStatus: input.assessment.twgStatus,
+      reasons: input.assessment.reasons,
+    },
+    policy: input.policy,
+    secrets: {
+      open: openCount,
+      rotated: rotatedCount,
+      items: input.findings.map((f) => ({
+        ruleId: f.ruleId,
+        severity: f.severity,
+        maskedPreview: f.maskedPreview,
+        status: f.status,
+        ...(f.rotatedAt ? { rotatedAt: iso(f.rotatedAt) } : {}),
+      })),
+    },
+    activeGate: activeGate
+      ? {
+          gateId: activeGate.gateId,
+          scope: activeGate.scope,
+          lifecycle: activeGate.lifecycle,
+          issuedAt: iso(activeGate.issuedAt),
+          expiresAt: iso(activeGate.expiresAt),
+          usesConsumed: activeGate.usesConsumed,
+          maxUses: activeGate.maxUses,
+        }
+      : null,
+    auditChain: {
+      verified: input.auditChain.ok,
+      eventsChecked: input.auditChain.ok ? input.auditChain.length : 0,
+      headHash: input.auditHeadHash,
+    },
+  };
+
+  const lines: string[] = [
+    `### Keyrook ShipGate Release Attestation (${input.issueKey})`,
+    '',
+    `- **Verdict:** \`${input.assessment.verdict}\` (**${input.assessment.score} / 100** Ship Confidence, policy minimum \`${input.policy.minShipScore}\`)`,
+    `- **Context Hash:** \`${input.assessment.contextHash.slice(0, 16)}\` (Teamwork Graph: \`${input.assessment.twgStatus}\`)`,
+    `- **Secret Hygiene:** ${openCount} open, ${rotatedCount} rotated (zero raw secrets stored)`,
+    activeGate
+      ? `- **Release Gate:** \`${activeGate.gateId}\` (\`${activeGate.scope}\`, ${activeGate.usesConsumed}/${activeGate.maxUses} uses, expires \`${iso(activeGate.expiresAt)}\`)`
+      : `- **Release Gate:** None active`,
+    `- **Audit Chain:** ${input.auditChain.ok ? `Verified (${input.auditChain.length} SHA-256 linked events${input.auditHeadHash ? `, head \`${input.auditHeadHash.slice(0, 16)}\`` : ''})` : 'Integrity check failed'}`,
+    `- **Generated:** \`${generatedAt}\``,
+  ];
+
+  if (input.findings.length > 0) {
+    lines.push('', '| Severity | Detector | Masked Value | Status |', '|---|---|---|---|');
+    for (const f of input.findings) {
+      lines.push(`| ${f.severity} | ${f.ruleName} | \`${f.maskedPreview}\` | ${f.status} |`);
+    }
+  }
+
+  return {
+    generatedAt,
+    markdown: lines.join('\n'),
+    json: JSON.stringify(payload, null, 2),
+  };
+}
+
+export function buildProjectAttestation(input: ProjectAttestationInput): ReleaseAttestation {
+  const generatedAt = iso(input.generatedAt);
+  const headHash = input.audit[0]?.hash ?? null;
+  const totalOpen = input.summary.openFindings.CRITICAL + input.summary.openFindings.HIGH + input.summary.openFindings.MEDIUM;
+
+  const payload = {
+    schema: 'keyrook-shipgate/project-attestation/v1',
+    generatedAt,
+    projectKey: input.summary.projectKey,
+    hygieneScore: input.summary.hygieneScore,
+    issuesScanned: input.summary.issuesScanned,
+    issuesWithOpenSecrets: input.summary.issuesWithOpenFindings,
+    openSecrets: input.summary.openFindings,
+    rotatedSecrets: input.summary.rotatedFindings,
+    gates: input.summary.gates,
+    policy: input.policy,
+    auditChain: {
+      verified: input.auditChain.ok,
+      eventsChecked: input.auditChain.ok ? input.auditChain.length : 0,
+      headHash,
+    },
+  };
+
+  const lines: string[] = [
+    `### Keyrook ShipGate Compliance Snapshot (${input.summary.projectKey})`,
+    '',
+    `- **Hygiene Score:** **${input.summary.hygieneScore}%** (${input.summary.issuesScanned} work items scanned, ${input.summary.issuesWithOpenFindings} with open secrets)`,
+    `- **Open Secrets:** ${totalOpen} (${input.summary.openFindings.CRITICAL} critical, ${input.summary.openFindings.HIGH} high, ${input.summary.openFindings.MEDIUM} medium) · **Rotated:** ${input.summary.rotatedFindings}`,
+    `- **Release Gates:** ${input.summary.gates.ACTIVE} active, ${input.summary.gates.pending} pending, ${input.summary.gates.REVOKED} revoked, ${input.summary.gates.EXHAUSTED} used`,
+    `- **Policy:** min score \`${input.policy.minShipScore}\`, runbook required \`${input.policy.requireRunbook ? 'on' : 'off'}\`, auto-comment alert \`${input.policy.autoCommentOnLeak ? 'on' : 'off'}\``,
+    `- **Audit Chain:** ${input.auditChain.ok ? `Verified (${input.auditChain.length} SHA-256 linked events${headHash ? `, head \`${headHash.slice(0, 16)}\`` : ''})` : 'Integrity check failed'}`,
+    `- **Generated:** \`${generatedAt}\``,
+  ];
+
+  return {
+    generatedAt,
+    markdown: lines.join('\n'),
+    json: JSON.stringify(payload, null, 2),
+  };
+}

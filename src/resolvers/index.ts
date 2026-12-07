@@ -72,6 +72,7 @@ define('markRotated', (payload, context) =>
 define('verifyReceipt', (payload, context) =>
   shipgate.inspectGate({ issueKey: issueKeyOf(context), gateId: payload.gateId, receipt: payload.receipt }, caller(context)),
 );
+define('getIssueAttestation', (_payload, context) => shipgate.issueAttestation(issueKeyOf(context), caller(context)));
 
 // Jira issue panel and project page
 define('denyGate', (payload, context) =>
@@ -83,9 +84,12 @@ define('denyGate', (payload, context) =>
 
 // Jira project page
 define('getProjectOverview', (_payload, context) => shipgate.projectOverview(projectKeyOf(context), caller(context)));
+define('getProjectAttestation', (_payload, context) => shipgate.projectAttestation(projectKeyOf(context), caller(context)));
 define('scanProject', (_payload, context) => shipgate.scanProject(projectKeyOf(context), caller(context)));
 define('seedDemo', (_payload, context) => shipgate.seedDemoIssue(projectKeyOf(context), caller(context)));
 define('saveProjectPolicy', (payload, context) => shipgate.saveProjectPolicy(projectKeyOf(context), payload.policy, caller(context)));
+define('sanitizeDraft', (payload, context) => shipgate.sanitizeDraft(payload.text, caller(context)));
+define('getSanitizeSample', (_payload, context) => shipgate.sampleSanitizeDraft(caller(context)));
 
 // Confluence byline
 define('getPageState', async (_payload, context) => {
