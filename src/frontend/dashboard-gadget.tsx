@@ -281,10 +281,11 @@ function GadgetView({ projectKey }: { projectKey: string }) {
         <Text size="small" color="color.text.subtlest">
           JQL filters:
         </Text>
-        <Link href={jqlUrl(`project = "${data.projectKey}" AND issue.shipgateVerdict = "BLOCKED_SECRETS"`)}>Blocked by secrets</Link>
-        <Link href={jqlUrl(`project = "${data.projectKey}" AND issue.shipgateVerdict = "NEEDS_SIGNOFF"`)}>Needs sign-off</Link>
-        <Link href={jqlUrl(`project = "${data.projectKey}" AND issue.shipgateVerdict = "SHIP_READY"`)}>Ship ready</Link>
-        <Code>issue.shipgateVerdict</Code>
+        <Link href={jqlUrl(`project = "${data.projectKey}" AND shipgateVerdict = "BLOCKED_SECRETS"`)}>Blocked by secrets</Link>
+        <Link href={jqlUrl(`project = "${data.projectKey}" AND shipgateVerdict = "NEEDS_SIGNOFF"`)}>Needs sign-off</Link>
+        <Link href={jqlUrl(`project = "${data.projectKey}" AND shipgateVerdict = "SHIP_READY"`)}>Ship ready</Link>
+        <Link href={jqlUrl(`project = "${data.projectKey}" AND shipgateOpenSecrets > 0`)}>Open secrets &gt; 0</Link>
+        <Code>shipgateVerdict</Code>
       </Inline>
     </Stack>
   );

@@ -126,7 +126,7 @@ export async function addIssueComment(principal: Principal, issueKey: string, bo
   });
 }
 
-/** Writes an indexed Jira issue entity property (used for JQL search: issue.shipgateVerdict, etc.). */
+/** Writes an indexed Jira issue entity property (used for JQL search: shipgateVerdict, shipgateScore, etc.). */
 export async function setIssueProperty(principal: Principal, issueKey: string, propertyKey: string, value: unknown): Promise<void> {
   await call('jira', principal, 'Set issue property', route`/rest/api/3/issue/${issueKey}/properties/${propertyKey}`, {
     method: 'PUT',

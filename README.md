@@ -20,7 +20,7 @@ Built for **Codegeist 2026**, category **Apps for Software Teams** (Bonus focus:
 > 2. Open the work item -> **View app actions -> ShipGate**: see **5/100, Blocked: leaked secrets**, masked previews, and provider rotation steps.
 > 3. Click **Mark rotated** on each finding -> **75/100, Needs sign-off** -> approve a **Staging deploy** gate -> **85/100, Ship ready** + one-time signed `sg1.` receipt.
 > 4. Paste `SMOKE_TEST_TOKEN=Rk7mQ2vX9pL4tW8z` in a comment -> click **Check** on the gate -> watch step 6 fail closed with **`DRIFT_DETECTED`**.
-> 5. Try **Pre-paste sanitizer**, **Export attestation**, **Quick JQL filters** (`issue.shipgateVerdict = "BLOCKED_SECRETS"`), **ShipGate Guardian** in Rovo, or pin the **ShipGate: Secret & Release Hygiene** gadget to any Jira Dashboard.
+> 5. Try **Pre-paste sanitizer**, **Export attestation**, **Quick JQL filters** (`shipgateVerdict = "BLOCKED_SECRETS"`), **ShipGate Guardian** in Rovo, or pin the **ShipGate: Secret & Release Hygiene** gadget to any Jira Dashboard.
 
 - [The problem](#the-problem)
 - [What ShipGate does](#what-shipgate-does)
@@ -75,10 +75,12 @@ A deterministic 0-100 score with a factor breakdown and one of four verdicts: `S
 The verdict follows fixed rules, in order: any open critical or high secret gives `BLOCKED_SECRETS`; an unresolved blocker gives `BLOCKED_DEPENDENCY`; no active gate, or a score below the project's minimum (70 by default), gives `NEEDS_SIGNOFF`; otherwise `SHIP_READY`.
 
 - **Native Jira JQL search (`jira:entityProperty`):** every scan, rotation, gate approval, consumption, and revocation updates a zero-secret issue property (`shipgate-readiness`) indexed into JQL:
-  - `issue.shipgateVerdict = "BLOCKED_SECRETS"`
-  - `issue.shipgateScore < 70 AND issue.shipgateActiveGates = 0`
-  - `issue.shipgateOpenSecrets > 0`
-  - `issue.shipgateVerdict = "SHIP_READY" AND issue.shipgateActiveGates > 0`
+  - `shipgateVerdict = "BLOCKED_SECRETS"`
+  - `shipgateScore < 70 AND shipgateActiveGates = 0`
+  - `shipgateOpenSecrets > 0`
+  - `shipgateVerdict = "SHIP_READY" AND shipgateActiveGates > 0`
+
+![Native Jira JQL filtering by shipgateOpenSecrets](docs/images/jql-search.png)
 - **Jira Dashboard Gadget (`jira:dashboardGadget`):** add **ShipGate: Secret & Release Hygiene** to any Jira Dashboard and choose a project to track live hygiene score, open secrets by severity, active/pending gates, top 3 riskiest work items, SHA-256 audit chain integrity, and one-click JQL filters.
 - **Per-project policy:** in the project page's **Policy** tab, project admins choose the minimum Ship Confidence (60, 70, 80 or 90), whether a linked runbook is required, whether ShipGate auto-comments a redacted alert on new leaks, and the default lifetime and uses of requested gates. Every change is audited.
 - **Teamwork Graph enrichment with graceful degradation:** ShipGate queries Teamwork Graph for Confluence page owners (`confluencePageOwners`) and linked pull requests (`jiraWorkItemLinkedExternalPullRequests`). When the graph is unavailable on a fresh or restricted site, ShipGate degrades transparently to Jira and Confluence REST data and labels the data source next to the score.
@@ -111,7 +113,7 @@ Click **Export attestation** on a work item, **Export compliance report** in the
 | Jira work item | `jira:issuePanel` | Ship Confidence score and verdict, **Export attestation** (Markdown + JSON), masked findings with **Mark rotated** and rotation steps, release gates (request, approve, deny, check, verify receipt, revoke), and "Why this score". |
 | Jira project | `jira:projectPage` | Hygiene score, release posture `BarChart`, open secrets `PieChart`, Quick JQL filters, riskiest work items, recent findings, pending approval queue with deny, **Pre-paste sanitizer**, **Audit trail** + **Export compliance report**, **Policy**, **MCP & agents** setup, **Create demo work item**, and **Scan recent work items**. |
 | Jira Dashboards | `jira:dashboardGadget` | **ShipGate: Secret & Release Hygiene** gadget with project selector, live hygiene score, open secrets by severity, active/pending gates, top 3 riskiest items, audit chain verification badge, and JQL links. |
-| Jira JQL search | `jira:entityProperty` | Zero-secret issue property (`shipgate-readiness`) indexed into JQL: `issue.shipgateVerdict`, `issue.shipgateScore`, `issue.shipgateOpenSecrets`, `issue.shipgateActiveGates`. |
+| Jira JQL search | `jira:entityProperty` | Zero-secret issue property (`shipgate-readiness`) indexed into JQL: `shipgateVerdict`, `shipgateScore`, `shipgateOpenSecrets`, `shipgateActiveGates`. |
 | Jira workflow transitions | `jira:workflowValidator` | Two native transition validators (**ShipGate: Block Exposed Secrets** and **ShipGate: Require Ship Ready & Approved Gate**) enforcing policy inside Jira workflows, fail-closed. |
 | Confluence page | `confluence:contentBylineItem` | One-click scan of the page in a byline popup, with **Mark rotated** and provider-specific rotation steps. |
 | Rovo | `rovo:agent` **ShipGate Guardian** + `rovo:skill` **shipgate-preflight** + 9 `action`s | "Is this work item safe to ship right now?" The agent evaluates live context, scrubs drafts, exports attestations, requests gates, and never approves one. |
@@ -138,7 +140,7 @@ ShipGate needs Jira and works with Confluence. It is one installation that cover
 8. Ask Rovo: open **Ask Rovo**, switch the agent to **ShipGate Guardian**, and ask *"Is this work item safe to ship right now?"* or *"Export a release attestation for this work item"*.
 9. Add a comment with the made-up value `SMOKE_TEST_TOKEN=Rk7mQ2vX9pL4tW8z`, then click **Check** on the gate again. It now fails closed with **DRIFT_DETECTED**: the signature is still genuine, but a new secret appeared after approval.
 10. Click **Export attestation** in the issue panel to copy a Markdown or JSON release attestation, then click **Revoke** on the gate with a reason. Open the project's **ShipGate -> Audit trail** tab to verify the hash chain and try **Export compliance report**, or open **Pre-paste sanitizer** and click **Load synthetic sample -> Sanitize text**.
-11. Try **Quick JQL filters** in the **Riskiest work items** tab (such as `issue.shipgateVerdict = "BLOCKED_SECRETS"`), pin **ShipGate: Secret & Release Hygiene** onto a Jira Dashboard, or attach **ShipGate: Require Ship Ready & Approved Gate** to a workflow transition in **Project settings -> Workflows**.
+11. Try **Quick JQL filters** in the **Riskiest work items** tab (such as `shipgateVerdict = "BLOCKED_SECRETS"` or `shipgateOpenSecrets > 0`), pin **ShipGate: Secret & Release Hygiene** onto a Jira Dashboard, or attach **ShipGate: Require Ship Ready & Approved Gate** to a workflow transition in **Project settings -> Workflows**.
 12. In Confluence, open any page and click **ShipGate** in the byline to scan it. When you are done, delete the demo work item.
 
 ## Connect a coding agent over MCP

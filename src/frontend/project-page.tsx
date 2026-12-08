@@ -727,16 +727,16 @@ function ProjectPage() {
                 <Text size="small" weight="bold">
                   Quick JQL filters:
                 </Text>
-                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND issue.shipgateVerdict = "BLOCKED_SECRETS"`)}`}>
+                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateVerdict = "BLOCKED_SECRETS"`)}`}>
                   Blocked by secrets
                 </Link>
-                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND issue.shipgateVerdict = "NEEDS_SIGNOFF"`)}`}>
+                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateVerdict = "NEEDS_SIGNOFF"`)}`}>
                   Needs sign-off
                 </Link>
-                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND issue.shipgateVerdict = "SHIP_READY"`)}`}>
+                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateVerdict = "SHIP_READY"`)}`}>
                   Ship ready
                 </Link>
-                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND issue.shipgateOpenSecrets > 0`)}`}>
+                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateOpenSecrets > 0`)}`}>
                   Open secrets &gt; 0
                 </Link>
               </Inline>
@@ -763,9 +763,9 @@ function ProjectPage() {
                 emptyView={<Text>No work item has open secrets.</Text>}
               />
               <Text size="small" color="color.text.subtlest">
-                Search across Jira using <Code>issue.shipgateVerdict</Code>, <Code>issue.shipgateScore</Code>,{' '}
-                <Code>issue.shipgateOpenSecrets</Code>, and <Code>issue.shipgateActiveGates</Code>, or pin the ShipGate: Secret &amp; Release
-                Hygiene gadget to any Jira Dashboard.
+                Search across Jira using <Code>shipgateVerdict</Code>, <Code>shipgateScore</Code>,{' '}
+                <Code>shipgateOpenSecrets</Code>, and <Code>shipgateActiveGates</Code>, or pin the ShipGate: Secret &amp; Release Hygiene
+                gadget to any Jira Dashboard.
               </Text>
             </Stack>
           </Box>
