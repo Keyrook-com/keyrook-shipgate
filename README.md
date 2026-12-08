@@ -89,6 +89,8 @@ The verdict follows fixed rules, in order: any open critical or high secret give
 
 ![Live Teamwork Graph Confluence runbook owner resolution and right-sidebar issue context](docs/images/twg-issue-context.png)
 
+![Live ShipGate: Release Readiness Confluence macro and dynamic ShipGate: Clean byline](docs/images/confluence-macro.png)
+
 ### Human-approved release gates and native workflow enforcement
 
 - **Scoped, time-boxed, use-limited:** a gate covers one work item, one scope (`staging-deploy`, `prod-release` or `agent-pr-merge`), a lifetime of 5-1440 minutes, and 1-10 atomic uses.
