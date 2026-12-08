@@ -9,7 +9,6 @@ import ForgeReconciler, {
   Button,
   Code,
   Heading,
-  HelperMessage,
   Inline,
   Label,
   Link,
@@ -42,19 +41,15 @@ const cardStyle = xcss({
 function MacroConfig() {
   const config = useConfig() as MacroConfigValues | undefined;
   return (
-    <Stack space="space.100">
-      <Label labelFor="shipgate-macro-issue-key">Jira work item key</Label>
+    <>
+      <Label labelFor="issueKey">Jira work item key (e.g. PLAT-33510)</Label>
       <Textfield
-        id="shipgate-macro-issue-key"
+        id="issueKey"
         name="issueKey"
         defaultValue={config?.issueKey ?? ''}
         placeholder="e.g. PLAT-33510"
       />
-      <HelperMessage>
-        Enter the Jira work item key (for example PLAT-33510) to embed live Ship Confidence, open secret counts, active release gate
-        status, Teamwork Graph provenance, and SHA-256 audit chain status on this page.
-      </HelperMessage>
-    </Stack>
+    </>
   );
 }
 

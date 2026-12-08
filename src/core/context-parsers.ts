@@ -129,14 +129,19 @@ export function parseJiraRemoteLinks(remoteLinks: unknown): LinkedDoc[] {
   return dedupeBy(docs, (d) => d.pageId);
 }
 
-/** Enriches a linked doc with `GET /wiki/api/v2/pages/{id}` metadata (owner, last update). */
+/** Enriches a linked doc with `GET /wiki/api/v2/pages/{id}` metadata (owner, last update, canonical webui URL). */
 export function applyConfluencePageMetadata(doc: LinkedDoc, page: unknown): LinkedDoc {
   const pageObj = obj(page);
   const owner = str(pageObj.ownerId) ?? str(pageObj.authorId);
   const lastUpdated = str(obj(pageObj.version).createdAt) ?? doc.lastUpdated;
+  const links = obj(pageObj._links);
+  const base = str(links.base);
+  const webui = str(links.webui);
+  const canonicalUrl = base && webui ? `${base.replace(/\/$/, '')}${webui.startsWith('/') ? '' : '/'}${webui}` : doc.url;
   return {
     ...doc,
     title: str(pageObj.title) ?? doc.title,
+    ...(canonicalUrl ? { url: canonicalUrl } : {}),
     owners: owner ? uniqueSorted([...doc.owners, owner]) : doc.owners,
     ...(lastUpdated ? { lastUpdated } : {}),
   };
