@@ -45,6 +45,7 @@ import type { SanitizeResult } from '../core/sanitizer';
 import type { projectOverview } from '../services/shipgate';
 import {
   AttestationModal,
+  DETECTOR_COUNT,
   FindingStatus,
   GateLozenge,
   LoadError,
@@ -398,7 +399,7 @@ function SanitizeTab() {
         <Stack space="space.150">
           {result.findingsCount === 0 ? (
             <SectionMessage appearance="success" title="No secrets detected">
-              <Text>{`Checked ${result.scannedChars} characters across all 32 secret detectors. Safe to paste into Jira or Confluence.`}</Text>
+              <Text>{`Checked ${result.scannedChars} characters across all ${DETECTOR_COUNT} secret detectors. Safe to paste into Jira or Confluence.`}</Text>
             </SectionMessage>
           ) : (
             <SectionMessage
@@ -612,6 +613,7 @@ function ProjectPage() {
   const { data, error, loading, reload } = useResolverData<Overview>('getProjectOverview');
   const { busy, run } = useMutation();
   const [confirmSeed, setConfirmSeed] = useState(false);
+  const [seededIssue, setSeededIssue] = useState<{ issueKey: string; findings: number } | null>(null);
   const [attestation, setAttestation] = useState<ReleaseAttestation | null>(null);
   const [auditFilter, setAuditFilter] = useState<AuditCategory>('all');
   const [tab, setTab] = useState(0);
@@ -634,9 +636,13 @@ function ProjectPage() {
   };
 
   const seed = async () => {
-    const result = await run('seed', () => call<{ issueKey: string; findings: number }>('seedDemo'), 'Demo work item created');
+    const result = await run('seed', () => call<{ issueKey: string; findings: number }>('seedDemo'));
     setConfirmSeed(false);
-    if (result) refresh();
+    if (result) {
+      setSeededIssue(result);
+      flag('success', `Demo work item ${result.issueKey} created`, `${result.findings} synthetic secrets detected immediately.`);
+      refresh();
+    }
   };
 
   const exportCompliance = async () => {
@@ -676,6 +682,25 @@ function ProjectPage() {
       </Inline>
 
       {error ? <LoadError message={error} /> : null}
+      {seededIssue ? (
+        <SectionMessage
+          appearance="success"
+          title={`Demo work item ${seededIssue.issueKey} ready (${seededIssue.findings} synthetic secrets detected)`}
+          actions={[
+            <SectionMessageAction key="open" href={`/browse/${seededIssue.issueKey}`}>
+              {`Open ${seededIssue.issueKey}`}
+            </SectionMessageAction>,
+            <SectionMessageAction key="dismiss" onClick={() => setSeededIssue(null)}>
+              Dismiss
+            </SectionMessageAction>,
+          ]}
+        >
+          <Text>
+            Open the work item to inspect the ShipGate panel, right-sidebar release readiness, rotation steps, Sanitize &amp; comment, and
+            release gate approval flow.
+          </Text>
+        </SectionMessage>
+      ) : null}
       {data.pending.length > 0 ? (
         <SectionMessage
           appearance="warning"

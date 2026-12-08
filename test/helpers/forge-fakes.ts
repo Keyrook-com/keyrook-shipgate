@@ -58,7 +58,7 @@ class FakeSite {
   pages = new Map<string, FakePage>();
   projects: Array<{ key: string; name: string }> = [{ key: 'SHIP', name: 'ShipGate Test' }];
   canApprove = true;
-  twg = { fail: false, owners: {} as Record<string, string[]>, pullRequests: 0, deniedCalls: 0 };
+  twg = { fail: false, owners: {} as Record<string, string[]>, creators: {} as Record<string, string[]>, pullRequests: 0, deniedCalls: 0 };
   calls: RecordedCall[] = [];
   private nextId = 10_000;
 
@@ -70,7 +70,7 @@ class FakeSite {
     this.pages.clear();
     this.projects = [{ key: 'SHIP', name: 'ShipGate Test' }];
     this.canApprove = true;
-    this.twg = { fail: false, owners: {}, pullRequests: 0, deniedCalls: 0 };
+    this.twg = { fail: false, owners: {}, creators: {}, pullRequests: 0, deniedCalls: 0 };
     this.calls = [];
     this.nextId = 10_000;
   }
@@ -227,6 +227,18 @@ class FakeSite {
         data: {
           confluencePageOwners: {
             edges: owners.map((accountId) => ({ node: { __typename: 'AtlassianUser', accountId, name: accountId } })),
+            pageInfo: { hasNextPage: false },
+          },
+        },
+      });
+    }
+    if (operationName === 'shipgate_pageCreator') {
+      const pageId = /page\/(\d+)$/.exec(variables.id ?? '')?.[1] ?? '';
+      const creators = this.twg.creators[pageId] ?? [];
+      return response(200, {
+        data: {
+          confluencePageCreator: {
+            edges: creators.map((accountId) => ({ node: { __typename: 'AtlassianUser', accountId, name: accountId } })),
             pageInfo: { hasNextPage: false },
           },
         },

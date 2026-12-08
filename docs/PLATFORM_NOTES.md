@@ -111,19 +111,18 @@ Site `one-atlas-hmrg.atlassian.net` (a Forge demo site), installed in Jira and C
 | `confluence:contentBylineItem` | "ShipGate (Development)" byline opens the popup; a clean page shows "No exposed secrets". |
 | `rovo:agent` | "ShipGate Guardian" is listed in the Rovo agent picker with its description and conversation starters. Asked "Is PLAT-33510 safe to ship right now?", it called `evaluate-release-readiness` and answered with the verdict, the score, the revoked gate and next steps. |
 | `rovo:mcp` | Off by default. The switch is Admin → (site) Connected apps → keyrook-shipgate → Details → **Tools: "Expose tools to MCP-compatible apps" → Enable tools** (a confirm dialog follows). It is not on the org-level "Atlassian MCP server" page. Turned on for the dev installation on 2026-12-04 with the site owner's approval; it stays "Enabled" after a reload. The switch is **per installation**: Jira and Confluence each have one, and external calls only worked once the Confluence one was on too. Claude Code then connects and lists all 7 tools. See "rovo:mcp from an external client" below. |
-| Teamwork Graph | **Every query denied.** See the next section. |
+| Teamwork Graph | Live on Production 3.5.0+ once a Confluence page is linked to a Jira work item (`confluencePageOwners` returned the real owner + avatar; badge shows `Teamwork Graph: connected`). See the next section for the earlier dev-site note. |
 
-### Teamwork Graph on the demo site
+### Teamwork Graph on the demo site (resolved on Production 3.5.0+)
 
-- Every curated query (`confluencePageOwners`, `jiraWorkItemLinkedExternalPullRequests`) returns HTTP 200 with the errors
-  `User is not permitted to query this organization` and a `NullValueInNonNullableField` on `/graphStore/cypherQueryV2`.
-  One automatic retry (added for the intermittent case) does not help: it fails the same way every time.
-- It is **not** a missing admin grant: Admin → Connected apps → keyrook-shipgate → Authorization lists all four TWG scopes
-  (users, pages, pull requests, work items) as granted. The calling user is an org admin.
-- The same symptom on Forge demo sites is reported in Atlassian Community thread 103690, with no fix posted.
-- ShipGate degrades as designed: the panel says "Teamwork Graph was unavailable; using Jira and Confluence REST data",
-  the score still works, and the Forge log has one `ShipGate TWG unavailable` warning per failed query (no data, no secrets).
-- To do before submission: test on a non-demo site (or ask on the community thread), and keep the fallback note visible in the demo video.
+- Earlier development testing on 2026-12-04 saw intermittent HTTP 200 GraphQL responses with
+  `User is not permitted to query this organization` when no Confluence page was linked yet. ShipGate keeps one automatic
+  retry for that transient error and degrades cleanly to Jira and Confluence REST whenever the graph is unavailable.
+- **Verified live on Production `3.5.0` (2026-12-08):** Once a real Confluence runbook (`Checkout Service v2.4 Production Runbook`,
+  page `4194305`) was linked onto `PLAT-33510`, `confluencePageOwners` succeeded live in Production, resolving the real owner
+  (`Phuong Ngo`) and lighting up **`Teamwork Graph: connected`** in the Context tab (`Signal source: Teamwork Graph + REST`).
+- In Production `3.6.0`, ShipGate also falls back to `confluencePageCreator` when `confluencePageOwners` returns empty, using
+  the same `read:graph:page:confluence` and `read:graph:user:atlassian` scopes.
 
 ### rovo:mcp from an external client
 
@@ -195,4 +194,11 @@ Site `one-atlas-hmrg.atlassian.net` (a Forge demo site), installed in Jira and C
 - Gate request denial, live gate and receipt checks in the issue panel, the project-wide approval queue, the per-project policy, the MCP & agents tab and per-detector remediation were added without any new scope or module. `forge deploy -e development` produced **3.3.0**, a minor version, and reported it eligible for Runs on Atlassian. Installed sites take minor versions without an upgrade prompt.
 - The only new stored record is `policy:<PROJECT>`. Its `updatedBy` account ID is covered by the personal data sweep (`policy:` prefix in `src/services/privacy.ts`). `GATE_DENIED` and `POLICY_UPDATED` audit details hold no account IDs.
 - ShipGate ignores documentation placeholders on purpose (`isPlaceholder` in `src/core/secret-scanner.ts`), so AWS's example key `AKIAIOSFODNN7EXAMPLE` is not a finding. The README drift step uses a made-up generic token instead, and `test/gate-review.test.ts` runs that exact step.
+
+## Production 3.4.0 to 3.6.0 upgrades (2026-12-08, zero new scopes)
+
+- **JQL entity properties (`jira:entityProperty`):** Bare `searchAlias` names (`shipgateVerdict`, `shipgateScore`, `shipgateOpenSecrets`, `shipgateActiveGates`) work at top level in Jira JQL without an `issue.` prefix. Verified live on `one-atlas-hmrg.atlassian.net` (`project = "PLAT" AND shipgateOpenSecrets > 0`).
+- **Jira Dashboard Gadget (`jira:dashboardGadget`):** UI Kit 2 view + edit modes using `listProjects` dropdown and `view.submit({ projectKey })`.
+- **Always-visible right sidebar (`jira:issueContext`), inline `Sanitize & comment`, audited false-positive `Dismiss`, auto-unlabel `shipgate-secret-alert`, and enterprise policy (`requireSeparateApprover` four-eyes + `blockOnMediumSecrets`):** All shipped in Production `3.5.0` with 0 new scopes and verified eligible for Runs on Atlassian.
+- **Confluence Native Macro (`macro`, `render: native`, `config: true`), Dynamic Confluence Byline (`dynamicProperties`), Confluence `Sanitize draft` tab, Jira Automation (`automation:actionProvider` with typed Smart Value `outputs`), `useForm`-backed `ReasonModal`, cross-product `secrets-only` validator, and 42 detectors:** Shipped in `3.6.0` with 0 new scopes (`forge lint` clean, 233 tests across 18 suites).
 

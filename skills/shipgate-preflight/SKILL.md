@@ -46,7 +46,7 @@ Use `verify-release-gate` when you only want to check a gate without spending a 
 
 Use `scan-issue-and-docs` to rescan a work item (pass `issueKey`) or a single Confluence page (pass `pageId`) for leaked secrets after someone says a value was removed or rotated, without computing a full release verdict.
 
-Use `sanitize-before-post` before posting any build log, stack trace, terminal snippet, or `.env` excerpt into a Jira comment, Jira description, or Confluence page. It scrubs all 32 credential patterns to `[REDACTED:<RULE>]` in memory without storing anything.
+Use `sanitize-before-post` before posting any build log, stack trace, terminal snippet, or `.env` excerpt into a Jira comment, Jira description, or Confluence page. It scrubs all 42 credential patterns to `[REDACTED:<RULE>]` in memory without storing anything.
 
 ## Kill switch
 

@@ -210,7 +210,14 @@ const TWG_PAGE_OWNERS = `query shipgate_pageOwners($id: ID!) {
   }
 }`;
 
-// Only __typename is selected until the ExternalPullRequest fields are checked against the live schema.
+const TWG_PAGE_CREATOR = `query shipgate_pageCreator($id: ID!) {
+  confluencePageCreator(id: $id, first: 5) {
+    edges { node { __typename ... on AtlassianUser { accountId name } } }
+    pageInfo { hasNextPage }
+  }
+}`;
+
+// Only __typename is selected until ExternalPullRequest fields are guaranteed across all tenants.
 const TWG_LINKED_PRS = `query shipgate_linkedPullRequests($id: ID!) {
   jiraWorkItemLinkedExternalPullRequests(id: $id, first: 25) {
     edges { node { __typename } }
@@ -256,7 +263,13 @@ async function teamworkGraphSignals(issue: atl.JiraIssue, docs: readonly LinkedD
           return;
         }
         answered += 1;
-        const owners = mapTwgUsers(parsed.nodes);
+        let owners = mapTwgUsers(parsed.nodes);
+        if (owners.length === 0) {
+          const creator = await queryTwg(TWG_PAGE_CREATOR, { id: confluencePageAri(cloudId, doc.pageId) }, 'shipgate_pageCreator', 'confluencePageCreator').catch(() => null);
+          if (creator?.ok) {
+            owners = mapTwgUsers(creator.nodes);
+          }
+        }
         found += owners.length;
         // Only claim Teamwork Graph as a source when it actually contributed something.
         if (owners.length > 0) linkedDocs.push({ ...doc, owners, source: 'twg' });
@@ -1009,15 +1022,26 @@ export async function validateWorkflowTransition(
   try {
     if (mode === 'secrets-only') {
       const scan = await scanIssue(issueKeyInput, caller, now);
+      const remoteLinks = await atl.getRemoteLinks(caller.principal, scan.record.issueKey).catch(() => []);
+      const linked = parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS);
+      const pageFindings: StoredFinding[] = [];
+      await Promise.all(
+        linked.map(async (doc) => {
+          const pageScan = await scanPage(doc.pageId, caller, now).catch(() => null);
+          if (pageScan) pageFindings.push(...pageScan.record.findings);
+        }),
+      );
       const policy = await projectPolicy(scan.record.projectKey);
       const blockingSevs = toShipPolicy(policy).blockingSeverities;
-      const blocking = openFindings(scan.record.findings).filter((f) => blockingSevs.includes(f.severity));
+      const allFindings = [...scan.record.findings, ...pageFindings];
+      const blocking = openFindings(allFindings).filter((f) => blockingSevs.includes(f.severity));
       if (blocking.length === 0) return { result: true };
       const top = blocking[0]!;
       const severityScope = policy.blockOnMediumSecrets ? 'open secret' : 'open high/critical secret';
+      const where = top.location.kind === 'confluence-page' ? `linked Confluence page ${top.location.ref}` : issueKeyInput;
       return {
         result: false,
-        errorMessage: `ShipGate blocked this transition: ${blocking.length} ${severityScope}${blocking.length === 1 ? '' : 's'} on ${issueKeyInput} (${top.ruleName} ${top.maskedPreview}). Rotate and click Mark rotated in the ShipGate panel.`,
+        errorMessage: `ShipGate blocked this transition: ${blocking.length} ${severityScope}${blocking.length === 1 ? '' : 's'} on ${where} (${top.ruleName} ${top.maskedPreview}). Rotate and click Mark rotated in the ShipGate panel.`,
       };
     }
 
@@ -1096,6 +1120,74 @@ export async function listAccessibleProjects(caller: Caller): Promise<Array<{ ke
   return projects.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** Live release readiness & attestation card payload for the Confluence native macro. */
+export async function confluenceMacroState(issueKeyInput: unknown, caller: Caller, now = Date.now()) {
+  requireUser(caller);
+  const raw = typeof issueKeyInput === 'string' ? issueKeyInput.trim().toUpperCase() : '';
+  const issueKey = requireIssueKey(raw);
+  const evaluation = await evaluate(issueKey, caller, now);
+  const audit = await store.listAudit(evaluation.issue.projectKey, 100);
+  const auditChain = verifyAuditChain([...audit].reverse());
+  const open = openFindings(evaluation.findings);
+  const blockingSevs = toShipPolicy(evaluation.policy).blockingSeverities;
+  const activeValid = evaluation.gates.filter((g) => g.check.valid);
+  const topGate = activeValid[0] ?? null;
+  return {
+    issueKey: evaluation.issue.key,
+    summary: evaluation.issue.summary,
+    status: evaluation.issue.status,
+    projectKey: evaluation.issue.projectKey,
+    score: evaluation.assessment.score,
+    verdict: evaluation.assessment.verdict,
+    minShipScore: evaluation.policy.minShipScore,
+    reasons: evaluation.assessment.reasons,
+    openSecrets: open.length,
+    blockingSecrets: open.filter((f) => blockingSevs.includes(f.severity)).length,
+    unresolvedBlockers: evaluation.assessment.counts.unresolvedBlockers,
+    linkedDocs: evaluation.docs.length,
+    activeGates: activeValid.length,
+    pendingGates: evaluation.pending.length,
+    activeGate: topGate
+      ? {
+          gateId: topGate.gateId,
+          scope: topGate.scope,
+          expiresAt: topGate.expiresAt,
+          remainingUses: Math.max(0, topGate.maxUses - topGate.usesConsumed),
+          approverAccountId: topGate.approverAccountId,
+        }
+      : null,
+    twgStatus: evaluation.assessment.twgStatus,
+    auditChainOk: auditChain.ok,
+    auditCount: audit.length,
+    auditHeadHash: audit[0]?.hash ? audit[0].hash.slice(0, 12) : null,
+    contextHash: evaluation.assessment.contextHash.slice(0, 12),
+    evaluatedAt: evaluation.evaluatedAt,
+  };
+}
+
+/** Fast dynamic Confluence byline label driven by stored scan findings (no extra Confluence API call). */
+export async function pageBylineProperties(pageId: unknown): Promise<{ title: string; tooltip: string }> {
+  const id = typeof pageId === 'string' || typeof pageId === 'number' ? String(pageId) : '';
+  if (!/^\d{1,20}$/.test(id)) {
+    return { title: 'ShipGate', tooltip: 'Scan this page for exposed secrets or sanitize a draft' };
+  }
+  const record = await store.getPageScan(id).catch(() => undefined);
+  if (!record) {
+    return { title: 'ShipGate', tooltip: 'Scan this page for exposed secrets or sanitize a draft' };
+  }
+  const open = openFindings(record.findings);
+  if (open.length > 0) {
+    return {
+      title: `ShipGate: ${open.length} secret${open.length === 1 ? '' : 's'}`,
+      tooltip: `${open.length} exposed credential${open.length === 1 ? '' : 's'} detected on this page. Open to inspect rotation steps.`,
+    };
+  }
+  return {
+    title: 'ShipGate: Clean',
+    tooltip: 'No exposed credentials detected on this page. Open to rescan or sanitize a draft.',
+  };
+}
+
 /** Compact project hygiene summary for the Jira dashboard gadget. */
 export async function dashboardGadgetSummary(projectKeyInput: unknown, caller: Caller, now = Date.now()) {
   const projectKey = requireProjectKey(typeof projectKeyInput === 'string' ? projectKeyInput.trim().toUpperCase() : '');
@@ -1141,9 +1233,25 @@ async function syncIssueProperty(
   await atl.setIssueProperty('app', issueKey, READINESS_PROPERTY_KEY, prop).catch(() => undefined);
 }
 
-/** Lightweight entity-property sync for background triggers and batch scans (no extra Confluence/TWG calls). */
+/** Entity-property sync for background triggers, batch scans, and mutations — includes linked Confluence docs so JQL stays consistent with the panel. */
 async function syncIssuePropertyFromScan(scan: IssueScan, now: number): Promise<void> {
-  const open = openFindings(scan.record.findings);
+  const remoteLinks = await atl.getRemoteLinks('app', scan.record.issueKey).catch(() => []);
+  const linked = parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS);
+  const linkedDocs: LinkedDoc[] = [];
+  const pageFindings: StoredFinding[] = [];
+  await Promise.all(
+    linked.map(async (doc) => {
+      const [page, storedPage] = await Promise.all([
+        atl.getConfluencePage('app', doc.pageId).catch(() => null),
+        store.getPageScan(doc.pageId).catch(() => undefined),
+      ]);
+      linkedDocs.push(page ? applyConfluencePageMetadata(doc, page) : doc);
+      if (storedPage) pageFindings.push(...storedPage.findings);
+    }),
+  );
+
+  const allFindings = [...scan.record.findings, ...pageFindings];
+  const open = openFindings(allFindings);
   const openRefs: OpenFinding[] = open.map((f) => ({ id: f.id, ruleId: f.ruleId, severity: f.severity, location: f.location }));
   const blockers = parseJiraIssueLinks(scan.issue);
   const unresolved = blockers.filter((b) => b.statusCategory !== 'done').map((b) => b.key);
@@ -1160,7 +1268,7 @@ async function syncIssuePropertyFromScan(scan: IssueScan, now: number): Promise<
       issueStatusCategory: parseIssueStatusCategory(scan.issue),
       assigneeAccountId: parseIssueAssignee(scan.issue),
       openFindings: openRefs,
-      signals: { ...EMPTY_SIGNALS, blockers },
+      signals: { ...EMPTY_SIGNALS, blockers, linkedDocs },
       twgStatus: 'unavailable',
       hasActiveApproval: activeValidGates > 0,
       now,

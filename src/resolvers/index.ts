@@ -105,7 +105,8 @@ define('getSanitizeSample', (_payload, context) => shipgate.sampleSanitizeDraft(
 define('listProjects', (_payload, context) => shipgate.listAccessibleProjects(caller(context)));
 define('getGadgetOverview', (payload, context) => shipgate.dashboardGadgetSummary(payload.projectKey, caller(context)));
 
-// Confluence byline
+// Confluence byline & native macro
+define('getMacroState', (payload, context) => shipgate.confluenceMacroState(payload.issueKey, caller(context)));
 define('getPageState', async (_payload, context) => {
   const scan = await shipgate.scanPage(pageIdOf(context), caller(context));
   return {

@@ -10,6 +10,8 @@ import {
   Button,
   ButtonGroup,
   CodeBlock,
+  ErrorMessage,
+  Form,
   Label,
   List,
   ListItem,
@@ -30,6 +32,7 @@ import {
   Textfield,
   Tooltip,
   User,
+  useForm,
 } from '@forge/react';
 import type { ReleaseAttestation } from '../core/attestation';
 import type { Verdict } from '../core/context-engine';
@@ -215,6 +218,9 @@ export function LoadError({ message }: { message: string }) {
 
 export const MASKED_NOTE = 'Values are masked. ShipGate stores only keyed fingerprints and never shows or keeps a raw secret.';
 
+/** Kept in sync with DETECTORS.length (verified by unit tests so backend regexes are not bundled into UI Kit). */
+export const DETECTOR_COUNT = 42;
+
 export const inputValue = (event: unknown) => String((event as { target?: { value?: unknown } })?.target?.value ?? '');
 
 type RemediationFinding = Pick<StoredFinding, 'ruleId' | 'ruleName' | 'remediation' | 'status'>;
@@ -244,7 +250,7 @@ export function RotationSteps({ findings }: { findings: readonly RemediationFind
   );
 }
 
-/** Confirmation with a required reason that goes into the audit trail (revoke a gate, deny a request, dismiss a finding). */
+/** Confirmation with a required reason that goes into the audit trail (revoke a gate, deny a request, dismiss a finding). Uses uncontrolled useForm so UI Kit 2 never drops fast keystrokes across the bridge. */
 export function ReasonModal(props: {
   title: string;
   body: string;
@@ -257,36 +263,45 @@ export function ReasonModal(props: {
   onConfirm: (reason: string) => void;
   onClose: () => void;
 }) {
-  const [reason, setReason] = useState('');
+  const { handleSubmit, register, getFieldId, formState } = useForm<{ reason: string }>({ defaultValues: { reason: '' } });
   const tone = props.tone ?? 'danger';
+  const submit = handleSubmit((values) => {
+    const trimmed = String(values.reason ?? '').trim();
+    if (trimmed.length > 0) props.onConfirm(trimmed);
+  });
   return (
     <Modal onClose={props.onClose} width="small">
-      <ModalHeader>
-        <ModalTitle appearance={tone}>{props.title}</ModalTitle>
-      </ModalHeader>
-      <ModalBody>
-        <Stack space="space.100">
-          <Text>{props.body}</Text>
-          <Label labelFor="shipgate-reason">Reason (kept in the audit trail)</Label>
-          <Textfield
-            id="shipgate-reason"
-            maxLength={200}
-            placeholder={props.placeholder}
-            value={reason}
-            onChange={(e) => setReason(inputValue(e))}
-          />
-        </Stack>
-      </ModalBody>
-      <ModalFooter>
-        <ButtonGroup label={props.title}>
-          <Button appearance="subtle" onClick={props.onClose}>
-            Cancel
-          </Button>
-          <Button appearance={tone} isDisabled={props.disabled || reason.trim().length === 0} onClick={() => props.onConfirm(reason)}>
-            {props.busy ? props.busyLabel : props.confirmLabel}
-          </Button>
-        </ButtonGroup>
-      </ModalFooter>
+      <Form onSubmit={submit}>
+        <ModalHeader>
+          <ModalTitle appearance={tone}>{props.title}</ModalTitle>
+        </ModalHeader>
+        <ModalBody>
+          <Stack space="space.100">
+            <Text>{props.body}</Text>
+            <Label labelFor={getFieldId('reason')}>Reason (kept in the audit trail)</Label>
+            <Textfield
+              {...register('reason', {
+                required: 'Enter a short reason for the audit trail',
+                maxLength: { value: 200, message: 'Keep the reason under 200 characters' },
+                validate: (v) => String(v ?? '').trim().length > 0 || 'Enter a short reason for the audit trail',
+              })}
+              maxLength={200}
+              placeholder={props.placeholder}
+            />
+            {formState.errors.reason?.message ? <ErrorMessage>{String(formState.errors.reason.message)}</ErrorMessage> : null}
+          </Stack>
+        </ModalBody>
+        <ModalFooter>
+          <ButtonGroup label={props.title}>
+            <Button appearance="subtle" onClick={props.onClose}>
+              Cancel
+            </Button>
+            <Button appearance={tone} type="submit" isDisabled={props.disabled}>
+              {props.busy ? props.busyLabel : props.confirmLabel}
+            </Button>
+          </ButtonGroup>
+        </ModalFooter>
+      </Form>
     </Modal>
   );
 }

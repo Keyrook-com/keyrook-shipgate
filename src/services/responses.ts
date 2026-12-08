@@ -40,12 +40,15 @@ export function nextSteps(evaluation: Evaluation): string[] {
 
 export function evaluationForAgents(evaluation: Evaluation) {
   const open = evaluation.findings.filter((f) => f.status === 'OPEN');
+  const activeGates = evaluation.gates.filter((g) => g.check.valid).length;
   return {
     ok: true,
     issueKey: evaluation.issue.key,
     summary: evaluation.issue.summary,
     verdict: evaluation.assessment.verdict,
     shipConfidence: evaluation.assessment.score,
+    openSecrets: open.length,
+    activeGates,
     reasons: evaluation.assessment.reasons,
     factors: evaluation.assessment.factors.map((f) => ({ label: f.label, delta: f.delta, detail: f.detail })),
     secrets: {

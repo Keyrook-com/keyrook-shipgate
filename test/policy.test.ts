@@ -156,7 +156,7 @@ describe('gate check explanation', () => {
 
 describe('remediation guidance', () => {
   it('gives every detector one concrete, provider-specific step', () => {
-    expect(DETECTORS).toHaveLength(32);
+    expect(DETECTORS).toHaveLength(42);
     for (const detector of DETECTORS) {
       expect(detector.remediation.length, detector.id).toBeGreaterThan(30);
       expect(detector.remediation.length, detector.id).toBeLessThanOrEqual(180);

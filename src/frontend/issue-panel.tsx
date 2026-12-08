@@ -41,6 +41,7 @@ import type { SanitizeResult } from '../core/sanitizer';
 import type { inspectGate, issuePanelState } from '../services/shipgate';
 import {
   AttestationModal,
+  DETECTOR_COUNT,
   FindingStatus,
   GateLozenge,
   LoadError,
@@ -640,6 +641,7 @@ function ContextTab({ state }: { state: PanelState }) {
             cells: [
               { key: 'page', content: 'Page' },
               { key: 'owners', content: 'Owners' },
+              { key: 'source', content: 'Signal source' },
               { key: 'updated', content: 'Last updated' },
               { key: 'secrets', content: 'Open secrets' },
             ],
@@ -659,6 +661,17 @@ function ContextTab({ state }: { state: PanelState }) {
                     </Inline>
                   ) : (
                     <Lozenge appearance="moved">no owner</Lozenge>
+                  ),
+              },
+              {
+                key: 'source',
+                content:
+                  d.source === 'twg+rest' ? (
+                    <Lozenge appearance="success">Teamwork Graph + REST</Lozenge>
+                  ) : d.source === 'twg' ? (
+                    <Lozenge appearance="success">Teamwork Graph</Lozenge>
+                  ) : (
+                    <Lozenge appearance="default">Confluence REST</Lozenge>
                   ),
               },
               { key: 'updated', content: d.accessible ? formatDate(d.lastUpdated) : 'no access' },
@@ -752,7 +765,7 @@ function SanitizeCommentTab({ issueKey, onPosted }: { issueKey: string; onPosted
         <Stack space="space.100">
           {preview.findingsCount === 0 ? (
             <SectionMessage appearance="success" title="No secrets detected">
-              <Text>{`Checked ${preview.scannedChars} characters across all 32 detectors. Safe to post as-is.`}</Text>
+              <Text>{`Checked ${preview.scannedChars} characters across all ${DETECTOR_COUNT} detectors. Safe to post as-is.`}</Text>
             </SectionMessage>
           ) : (
             <SectionMessage

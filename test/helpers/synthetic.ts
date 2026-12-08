@@ -84,6 +84,16 @@ export function buildSamples(seed = 2026): Sample[] {
     ['digitalocean-token', `dop_v1_${r(64, HEX)}`, (s) => `doctl auth init -t ${s}`],
     ['shopify-token', `shpat_${r(32, HEX)}`, (s) => `shopify ${s}`],
     ['linear-api-key', `lin_api_${r(40)}`, (s) => `linear ${s}`],
+    ['xai-api-key', `xai-${r(80)}`, (s) => `XAI_API_KEY=${s}`],
+    ['groq-api-key', `gsk_${r(52)}`, (s) => `GROQ_API_KEY=${s}`],
+    ['perplexity-api-key', `pplx-${r(48)}`, (s) => `PERPLEXITY_API_KEY=${s}`],
+    ['supabase-access-token', `sbp_${r(40, HEX)}`, (s) => `SUPABASE_ACCESS_TOKEN=${s}`],
+    ['hashicorp-vault-token', `hvs.${r(32, URLSAFE)}`, (s) => `VAULT_TOKEN=${s}`],
+    ['grafana-cloud-token', `glsa_${r(40, URLSAFE)}`, (s) => `GRAFANA_TOKEN=${s}`],
+    ['postman-api-key', `PMAK-${r(24, HEX)}-${r(34, HEX)}`, (s) => `POSTMAN_API_KEY=${s}`],
+    ['stripe-webhook-secret', `whsec_${r(36)}`, (s) => `STRIPE_WEBHOOK_SECRET=${s}`],
+    ['datadog-api-key', r(32, HEX), (s) => `DD_API_KEY=${s}`],
+    ['vercel-access-token', r(28), (s) => `VERCEL_TOKEN=${s}`],
     ['generic-secret-assignment', `Q7${r(18)}`, (s) => `SERVICE_PASSWORD=${s}`],
   ];
   return samples.map(([ruleId, secret, wrap]) => ({ ruleId, secret, text: wrap(secret) }));

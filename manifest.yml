@@ -90,6 +90,14 @@ modules:
         - sanitize-before-post
         - export-release-attestation
 
+  automation:actionProvider:
+    - key: shipgate-automation
+      actions:
+        - evaluate-release-readiness
+        - scan-issue-and-docs
+        - sanitize-before-post
+        - export-release-attestation
+
   action:
     - key: evaluate-release-readiness
       name: Evaluate release readiness
@@ -105,6 +113,35 @@ modules:
           type: string
           required: false
           description: Jira work item key such as SHIP-42. Defaults to the work item the user is viewing.
+      outputs:
+        issueKey:
+          type: string
+          nullable: false
+          description: Jira work item key that was evaluated
+        verdict:
+          type: string
+          nullable: false
+          description: Release verdict (SHIP_READY, NEEDS_SIGNOFF, BLOCKED_SECRETS, or BLOCKED_DEPENDENCY)
+        shipConfidence:
+          type: number
+          nullable: false
+          description: Deterministic 0 to 100 Ship Confidence score
+        openSecrets:
+          type: number
+          nullable: false
+          description: Count of unrotated open secret findings across the work item and linked docs
+        blockers:
+          type: number
+          nullable: false
+          description: Count of unresolved blocking Jira issues
+        activeGates:
+          type: number
+          nullable: false
+          description: Count of currently valid, non-drifted release gates
+      outputContext:
+        entityName: readiness
+        outputType: OBJECT
+        outputDomain: shipgate
     - key: scan-issue-and-docs
       name: Scan for leaked secrets
       function: scan-fn
@@ -251,6 +288,27 @@ modules:
           type: string
           required: true
           description: Log, stack trace, or config snippet to scrub before posting to Jira or Confluence.
+      outputs:
+        safeToPost:
+          type: boolean
+          nullable: false
+          description: True when zero credentials were found in the input text
+        findingsCount:
+          type: number
+          nullable: false
+          description: Number of distinct secret findings scrubbed
+        totalOccurrences:
+          type: number
+          nullable: false
+          description: Total secret occurrences replaced with redacted placeholders
+        sanitizedText:
+          type: string
+          nullable: false
+          description: Redacted text safe to paste into Jira or Confluence
+      outputContext:
+        entityName: sanitized
+        outputType: OBJECT
+        outputDomain: shipgate
     - key: export-release-attestation
       name: Export release attestation
       function: attest-action-fn
@@ -305,9 +363,21 @@ modules:
         function: resolver
       render: native
       title: ShipGate
-      tooltip: Scan this page for exposed secrets
+      tooltip: Scan this page for exposed secrets or sanitize a draft
       icon: resource:icons;shipgate.svg
       viewportContainer: popup
+      dynamicProperties:
+        function: byline-props-fn
+
+  macro:
+    - key: shipgate-release-card
+      resource: release-macro
+      resolver:
+        function: resolver
+      render: native
+      title: "ShipGate: Release Readiness"
+      description: Live Jira Ship Confidence, open secrets, active release gate, Teamwork Graph provenance, and SHA-256 audit status embedded in Confluence.
+      config: true
 
   jira:workflowValidator:
     - key: shipgate-release-validator
@@ -397,6 +467,8 @@ modules:
       handler: index.onJiraIssueEvent
     - key: page-trigger-fn
       handler: index.onConfluencePageEvent
+    - key: byline-props-fn
+      handler: index.onConfluenceBylineProperties
     - key: privacy-report-fn
       handler: index.onPersonalDataSchedule
       timeoutSeconds: 300
@@ -414,6 +486,8 @@ resources:
     path: src/frontend/project-page.tsx
   - key: page-byline
     path: src/frontend/page-byline.tsx
+  - key: release-macro
+    path: src/frontend/release-macro.tsx
   - key: dashboard-gadget
     path: src/frontend/dashboard-gadget.tsx
   - key: icons

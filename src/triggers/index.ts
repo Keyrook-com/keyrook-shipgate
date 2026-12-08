@@ -5,7 +5,7 @@
  * update from re-triggering a scan.
  */
 import { runPersonalDataReport } from '../services/privacy';
-import { handleIssueEvent, handlePageEvent } from '../services/shipgate';
+import { handleIssueEvent, handlePageEvent, pageBylineProperties } from '../services/shipgate';
 
 interface JiraEvent {
   eventType?: string;
@@ -38,6 +38,15 @@ export async function onConfluencePageEvent(event: ConfluenceEvent): Promise<voi
   } catch (error) {
     console.error(`ShipGate scan failed for page ${String(pageId)}`, error instanceof Error ? error.name : typeof error);
   }
+}
+
+/** Dynamic properties for the Confluence content byline item: shows live secret count or Clean without clicking. */
+export async function onConfluenceBylineProperties(
+  payload?: { content?: { id?: string | number }; extension?: { content?: { id?: string | number } } },
+  context?: { extension?: { content?: { id?: string | number } } },
+): Promise<{ title: string; tooltip: string }> {
+  const pageId = payload?.extension?.content?.id ?? payload?.content?.id ?? context?.extension?.content?.id;
+  return pageBylineProperties(pageId);
 }
 
 /** Daily scheduled trigger; the report itself runs at most once per 7-day cycle. Logs counts only, never account IDs. */
