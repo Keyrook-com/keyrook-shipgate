@@ -2,7 +2,7 @@
  * Jira project page: the project's secret hygiene, release gates and the
  * tamper-evident audit trail, plus a one-click backfill scan and demo seed.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
   BarChart,
   Box,
@@ -11,6 +11,7 @@ import ForgeReconciler, {
   Code,
   CodeBlock,
   DynamicTable,
+  Form,
   Heading,
   Inline,
   Label,
@@ -36,13 +37,14 @@ import ForgeReconciler, {
   TextArea,
   Toggle,
   Tooltip,
+  useForm,
   xcss,
 } from '@forge/react';
 import type { ReleaseAttestation } from '../core/attestation';
 import type { AuditEvent } from '../core/audit';
 import type { ProjectPolicy } from '../core/policy';
 import type { SanitizeResult } from '../core/sanitizer';
-import type { projectOverview } from '../services/shipgate';
+import type { issuePanelState, projectOverview } from '../services/shipgate';
 import {
   AttestationModal,
   DETECTOR_COUNT,
@@ -55,9 +57,10 @@ import {
   ReasonModal,
   RotationSteps,
   SeverityLozenge,
+  VerdictLozenge,
   call,
   flag,
-  inputValue,
+  messageOf,
   relativeTime,
   scopeLabel,
   useMutation,
@@ -66,6 +69,7 @@ import {
 
 type Overview = Awaited<ReturnType<typeof projectOverview>>;
 type Pending = Overview['pending'][number];
+type IssueInspectState = Awaited<ReturnType<typeof issuePanelState>>;
 
 const GATES_TAB = 2;
 
@@ -167,6 +171,8 @@ function auditDetail(event: AuditEvent): string {
       return typeof d.count === 'number'
         ? `${d.count} new${typeof d.highestSeverity === 'string' ? `, highest ${d.highestSeverity.toLowerCase()}` : ''}`
         : '';
+    case 'SECRET_ROTATED':
+      return d.bulk === true && typeof d.count === 'number' ? `${d.count} rotated in bulk` : '';
     default:
       return '';
   }
@@ -190,6 +196,13 @@ function PolicyField({ id, label, help, children }: { id: string; label: string;
   );
 }
 
+function parseAllowlistText(raw: string): string[] {
+  return raw
+    .split(/[\n,]+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
 function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
   const { busy, run } = useMutation();
   const [draft, setDraft] = useState<ProjectPolicy>({
@@ -200,12 +213,18 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
     autoCommentOnLeak: data.policy.autoCommentOnLeak,
     requireSeparateApprover: data.policy.requireSeparateApprover,
     blockOnMediumSecrets: data.policy.blockOnMediumSecrets,
+    allowlist: [...data.policy.allowlist],
+  });
+  const [allowlistEdited, setAllowlistEdited] = useState(false);
+  const { register, getValues, getFieldId } = useForm<{ allowlistText: string }>({
+    defaultValues: { allowlistText: data.policy.allowlist.join(', ') },
   });
   const scoreOptions = numberOptions(data.policyOptions.minShipScore);
   const ttlOptions = numberOptions(data.policyOptions.defaultTtlMinutes, ' minutes');
   const usesOptions = numberOptions(data.policyOptions.defaultMaxUses);
   const readOnly = !data.canApprove;
   const changed =
+    allowlistEdited ||
     draft.minShipScore !== data.policy.minShipScore ||
     draft.requireRunbook !== data.policy.requireRunbook ||
     draft.defaultTtlMinutes !== data.policy.defaultTtlMinutes ||
@@ -215,9 +234,15 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
     draft.blockOnMediumSecrets !== data.policy.blockOnMediumSecrets;
 
   const save = async () => {
-    const result = await run('save-policy', () => call<{ changed: boolean }>('saveProjectPolicy', { policy: draft }), 'Policy saved');
-    if (result) onSaved();
+    const allowlist = parseAllowlistText(String(getValues('allowlistText') ?? ''));
+    const result = await run('save-policy', () => call<{ changed: boolean }>('saveProjectPolicy', { policy: { ...draft, allowlist } }), 'Policy saved');
+    if (result) {
+      setAllowlistEdited(false);
+      onSaved();
+    }
   };
+
+  const allowlistReg = register('allowlistText');
 
   return (
     <Stack space="space.250">
@@ -310,6 +335,23 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
           </PolicyField>
         </Stack>
       </Inline>
+      <PolicyField
+        id={getFieldId('allowlistText')}
+        label="Safe literal allowlist (optional, non-regex)"
+        help="Comma- or newline-separated literal prefixes or internal mock hosts to ignore (4–48 chars each, max 10 entries, e.g. staging.mock.internal, TEST_DUMMY_). Matched as plain case-insensitive substrings (zero regex / zero ReDoS) and audited on every change."
+      >
+        <TextArea
+          {...allowlistReg}
+          isDisabled={readOnly}
+          isMonospaced
+          minimumRows={2}
+          placeholder="staging.mock.internal, TEST_DUMMY_"
+          onChange={(e) => {
+            allowlistReg.onChange(e);
+            setAllowlistEdited(true);
+          }}
+        />
+      </PolicyField>
       <Inline space="space.150" alignBlock="center" shouldWrap>
         {readOnly ? null : (
           <Button appearance="primary" isDisabled={busy !== null || !changed} onClick={() => void save()}>
@@ -339,26 +381,74 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
 
 // ───────────────────────── Pre-paste sanitizer ─────────────────────────
 
+function ProjectSanitizeForm({
+  initialText,
+  busy,
+  hasResult,
+  onSanitize,
+  onLoadSample,
+  onClear,
+}: {
+  initialText: string;
+  busy: string | null;
+  hasResult: boolean;
+  onSanitize: (text: string) => void;
+  onLoadSample: () => void;
+  onClear: () => void;
+}) {
+  const { handleSubmit, register, getFieldId } = useForm<{ raw: string }>({ defaultValues: { raw: initialText } });
+  const submit = handleSubmit((values) => {
+    const text = String(values.raw ?? '');
+    if (text.trim().length > 0) onSanitize(text);
+  });
+  return (
+    <Form onSubmit={submit}>
+      <Stack space="space.100">
+        <Label labelFor={getFieldId('raw')}>Draft text to sanitize</Label>
+        <TextArea
+          {...register('raw')}
+          isMonospaced
+          minimumRows={6}
+          resize="vertical"
+          spellCheck={false}
+          placeholder="Paste a deployment log, stack trace, or config snippet here…"
+        />
+        <ButtonGroup label="Sanitizer actions">
+          <Button appearance="primary" type="submit" isDisabled={busy !== null}>
+            {busy === 'sanitize' ? 'Sanitizing…' : 'Sanitize text'}
+          </Button>
+          <Button appearance="subtle" isDisabled={busy !== null} onClick={onLoadSample}>
+            {busy === 'sample' ? 'Loading…' : 'Load synthetic sample'}
+          </Button>
+          <Button appearance="subtle" isDisabled={busy !== null || (!initialText && !hasResult)} onClick={onClear}>
+            Clear
+          </Button>
+        </ButtonGroup>
+      </Stack>
+    </Form>
+  );
+}
+
 function SanitizeTab() {
   const { busy, run } = useMutation();
-  const [raw, setRaw] = useState('');
+  const [seed, setSeed] = useState({ epoch: 0, text: '' });
   const [result, setResult] = useState<SanitizeResult | null>(null);
 
-  const sanitize = async () => {
-    const out = await run('sanitize', () => call<SanitizeResult>('sanitizeDraft', { text: raw }));
+  const sanitize = async (text: string) => {
+    const out = await run('sanitize', () => call<SanitizeResult>('sanitizeDraft', { text }));
     if (out) setResult(out);
   };
 
   const loadSample = async () => {
     const out = await run('sample', () => call<{ sample: string }>('getSanitizeSample'));
     if (out) {
-      setRaw(out.sample);
+      setSeed((prev) => ({ epoch: prev.epoch + 1, text: out.sample }));
       setResult(null);
     }
   };
 
   const clear = () => {
-    setRaw('');
+    setSeed((prev) => ({ epoch: prev.epoch + 1, text: '' }));
     setResult(null);
   };
 
@@ -370,30 +460,15 @@ function SanitizeTab() {
           with a safe placeholder in memory only: nothing is saved to Forge storage or written to Jira.
         </Text>
       </SectionMessage>
-      <Stack space="space.100">
-        <Label labelFor="shipgate-sanitize-input">Draft text to sanitize</Label>
-        <TextArea
-          id="shipgate-sanitize-input"
-          isMonospaced
-          minimumRows={6}
-          resize="vertical"
-          spellCheck={false}
-          placeholder="Paste a deployment log, stack trace, or config snippet here…"
-          value={raw}
-          onChange={(e) => setRaw(inputValue(e))}
-        />
-        <ButtonGroup label="Sanitizer actions">
-          <Button appearance="primary" isDisabled={busy !== null || raw.trim().length === 0} onClick={() => void sanitize()}>
-            {busy === 'sanitize' ? 'Sanitizing…' : 'Sanitize text'}
-          </Button>
-          <Button appearance="subtle" isDisabled={busy !== null} onClick={() => void loadSample()}>
-            {busy === 'sample' ? 'Loading…' : 'Load synthetic sample'}
-          </Button>
-          <Button appearance="subtle" isDisabled={busy !== null || (raw.length === 0 && result === null)} onClick={clear}>
-            Clear
-          </Button>
-        </ButtonGroup>
-      </Stack>
+      <ProjectSanitizeForm
+        key={seed.epoch}
+        initialText={seed.text}
+        busy={busy}
+        hasResult={result !== null}
+        onSanitize={(text) => void sanitize(text)}
+        onLoadSample={() => void loadSample()}
+        onClear={clear}
+      />
 
       {result ? (
         <Stack space="space.150">
@@ -536,9 +611,135 @@ function McpTab() {
 
 // ───────────────────────────── Release gates ─────────────────────────────
 
+function InspectPendingModal({
+  pending,
+  onApproved,
+  onClose,
+}: {
+  pending: Pending;
+  onApproved: () => void;
+  onClose: () => void;
+}) {
+  const { busy, run } = useMutation();
+  const [state, setState] = useState<IssueInspectState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<{ gateId: string; scope: string; receipt: string } | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await call<IssueInspectState>('getIssueState', { issueKey: pending.issueKey });
+        if (alive) setState(res);
+      } catch (e) {
+        if (alive) setError(messageOf(e));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [pending.issueKey]);
+
+  const blocked = state ? state.assessment.verdict === 'BLOCKED_SECRETS' || state.assessment.verdict === 'BLOCKED_DEPENDENCY' : true;
+  const fourEyesBlocked = Boolean(state?.policy.requireSeparateApprover && pending.requestedBy === state.viewerAccountId);
+  const openCount = state ? state.findings.filter((f) => f.status === 'OPEN').length : 0;
+
+  const approve = async () => {
+    const result = await run(
+      'approve-pending',
+      () => call<{ gate: { gateId: string; scope: string }; receipt: string }>('approveGate', { issueKey: pending.issueKey, pendingGateId: pending.gateId }),
+      `Release gate approved for ${pending.issueKey}`,
+    );
+    if (result) {
+      setReceipt({ gateId: result.gate.gateId, scope: result.gate.scope, receipt: result.receipt });
+      onApproved();
+    }
+  };
+
+  return (
+    <Modal onClose={onClose} width="medium">
+      <ModalHeader>
+        <ModalTitle>{receipt ? `Gate approved for ${pending.issueKey}` : `Inspect ${pending.issueKey} before approving`}</ModalTitle>
+      </ModalHeader>
+      <ModalBody>
+        {receipt ? (
+          <Stack space="space.150">
+            <Text>
+              Gate <Code>{receipt.gateId}</Code> is now active. Share this one-time signed receipt with your CI pipeline (not shown again):
+            </Text>
+            <CodeBlock language="text" text={receipt.receipt} shouldWrapLongLines />
+            <CodeBlock
+              language="bash"
+              text={`node tools/inspect-receipt.mjs --issue ${pending.issueKey} --scope ${receipt.scope} "${receipt.receipt}"`}
+              shouldWrapLongLines
+            />
+          </Stack>
+        ) : error ? (
+          <LoadError message={error} />
+        ) : !state ? (
+          <Loading label={`Evaluating ${pending.issueKey} live…`} />
+        ) : (
+          <Stack space="space.150">
+            <Inline spread="space-between" alignBlock="center" shouldWrap>
+              <Inline space="space.100" alignBlock="baseline">
+                <Heading size="medium">{`${state.assessment.score} / 100`}</Heading>
+                <Text color="color.text.subtle">Ship Confidence</Text>
+              </Inline>
+              <VerdictLozenge verdict={state.assessment.verdict} />
+            </Inline>
+            <Text>{state.issue.summary}</Text>
+            <Inline space="space.075" shouldWrap>
+              <Lozenge appearance={openCount > 0 ? 'removed' : 'success'}>{`${openCount} open secrets`}</Lozenge>
+              <Lozenge appearance={state.assessment.counts.unresolvedBlockers > 0 ? 'removed' : 'default'}>
+                {`${state.assessment.counts.unresolvedBlockers} blockers`}
+              </Lozenge>
+              <Lozenge appearance="inprogress">{`${scopeLabel(pending.scope)} · ${pending.ttlMinutes}m · ${pending.maxUses} use${pending.maxUses === 1 ? '' : 's'}`}</Lozenge>
+            </Inline>
+            {state.assessment.reasons.length > 0 ? (
+              <SectionMessage appearance={blocked ? 'error' : 'information'} title="Live context summary">
+                <Stack space="space.050">
+                  {state.assessment.reasons.map((r) => (
+                    <Text key={r}>• {r}</Text>
+                  ))}
+                </Stack>
+              </SectionMessage>
+            ) : null}
+            {fourEyesBlocked ? (
+              <SectionMessage appearance="warning" title="Four-eyes policy enabled">
+                <Text>Another project administrator must approve a release gate you requested.</Text>
+              </SectionMessage>
+            ) : null}
+          </Stack>
+        )}
+      </ModalBody>
+      <ModalFooter>
+        {receipt ? (
+          <Button appearance="primary" onClick={onClose}>
+            Done
+          </Button>
+        ) : (
+          <ButtonGroup label="Inspect pending actions">
+            <Button appearance="subtle" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              appearance="primary"
+              isDisabled={!state || blocked || fourEyesBlocked || busy !== null}
+              onClick={() => void approve()}
+            >
+              {busy === 'approve-pending' ? 'Approving…' : 'Approve gate'}
+            </Button>
+          </ButtonGroup>
+        )}
+      </ModalFooter>
+    </Modal>
+  );
+}
+
 function PendingQueue({ data, onChanged }: { data: Overview; onChanged: () => void }) {
   const { busy, run } = useMutation();
   const [denying, setDenying] = useState<Pending | null>(null);
+  const [inspecting, setInspecting] = useState<Pending | null>(null);
   if (data.pending.length === 0) return null;
 
   const deny = async (reason: string) => {
@@ -575,14 +776,14 @@ function PendingQueue({ data, onChanged }: { data: Overview; onChanged: () => vo
             {
               key: 'action',
               content: data.canApprove ? (
-                <Inline space="space.100" alignBlock="center">
-                  <Tooltip content="Open the work item to inspect its secrets and context, then approve in the ShipGate panel">
-                    <Link href={`/browse/${p.issueKey}`}>Review</Link>
-                  </Tooltip>
+                <ButtonGroup label="Pending gate actions">
+                  <Button appearance="primary" spacing="compact" isDisabled={busy !== null} onClick={() => setInspecting(p)}>
+                    Inspect &amp; approve
+                  </Button>
                   <Button spacing="compact" isDisabled={busy !== null} onClick={() => setDenying(p)}>
                     Deny
                   </Button>
-                </Inline>
+                </ButtonGroup>
               ) : (
                 <Text color="color.text.subtle">Waiting for an admin</Text>
               ),
@@ -592,6 +793,9 @@ function PendingQueue({ data, onChanged }: { data: Overview; onChanged: () => vo
         rowsPerPage={5}
       />
       <ModalTransition>
+        {inspecting ? (
+          <InspectPendingModal pending={inspecting} onApproved={onChanged} onClose={() => setInspecting(null)} />
+        ) : null}
         {denying ? (
           <ReasonModal
             title={`Deny the ${scopeLabel(denying.scope).toLowerCase()} request on ${denying.issueKey}?`}
@@ -872,7 +1076,7 @@ function ProjectPage() {
                     { key: 'severity', content: <SeverityLozenge severity={f.severity} /> },
                     { key: 'rule', content: f.ruleName },
                     { key: 'value', content: <Code>{f.maskedPreview}</Code> },
-                    { key: 'status', content: <FindingStatus finding={{ status: f.status, presentInText: true }} /> },
+                    { key: 'status', content: <FindingStatus finding={{ status: f.status, presentInText: f.presentInText, dismissReason: f.dismissReason }} /> },
                     { key: 'seen', content: relativeTime(f.firstSeenAt) },
                   ],
                 }))}
@@ -905,7 +1109,17 @@ function ProjectPage() {
                   cells: [
                     { key: 'issue', content: <IssueLink issueKey={g.issueKey} /> },
                     { key: 'scope', content: scopeLabel(g.scope) },
-                    { key: 'state', content: <GateLozenge lifecycle={g.lifecycle} /> },
+                    {
+                      key: 'state',
+                      content:
+                        g.lifecycle === 'ACTIVE' && g.likelyDrifted ? (
+                          <Tooltip content="A new secret was detected after approval; open the work item to inspect or re-approve">
+                            <Lozenge appearance="moved">drift: re-approve</Lozenge>
+                          </Tooltip>
+                        ) : (
+                          <GateLozenge lifecycle={g.lifecycle} />
+                        ),
+                    },
                     { key: 'uses', content: `${g.usesConsumed} / ${g.maxUses}` },
                     { key: 'issued', content: relativeTime(g.issuedAt) },
                     { key: 'approver', content: <Person accountId={g.approverAccountId} /> },

@@ -219,7 +219,7 @@ export function LoadError({ message }: { message: string }) {
 export const MASKED_NOTE = 'Values are masked. ShipGate stores only keyed fingerprints and never shows or keeps a raw secret.';
 
 /** Kept in sync with DETECTORS.length (verified by unit tests so backend regexes are not bundled into UI Kit). */
-export const DETECTOR_COUNT = 42;
+export const DETECTOR_COUNT = 48;
 
 export const inputValue = (event: unknown) => String((event as { target?: { value?: unknown } })?.target?.value ?? '');
 
@@ -333,6 +333,7 @@ export function AttestationModal(props: {
             <TabList>
               <Tab>Markdown (PR / Confluence)</Tab>
               <Tab>JSON (Compliance / CI)</Tab>
+              {props.attestation.csv ? <Tab>Audit log (CSV)</Tab> : null}
             </TabList>
             <TabPanel>
               <Box paddingBlock="space.100">
@@ -344,6 +345,13 @@ export function AttestationModal(props: {
                 <CodeBlock language="json" text={props.attestation.json} shouldWrapLongLines />
               </Box>
             </TabPanel>
+            {props.attestation.csv ? (
+              <TabPanel>
+                <Box paddingBlock="space.100">
+                  <CodeBlock language="text" text={props.attestation.csv} shouldWrapLongLines />
+                </Box>
+              </TabPanel>
+            ) : null}
           </Tabs>
           <Text size="small" color="color.text.subtlest">
             {`Generated ${props.attestation.generatedAt}. Contains only masked previews and SHA-256 chain hashes, never raw secrets.`}

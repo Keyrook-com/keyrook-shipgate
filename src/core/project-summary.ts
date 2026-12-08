@@ -25,6 +25,8 @@ export interface GateView {
   lifecycle: GateLifecycle;
   revokedBy?: string;
   revokeReason?: string;
+  /** True when stored scan state shows a new open secret discovered after this gate was approved. */
+  likelyDrifted?: boolean;
 }
 
 export function toGateView(record: GateRecord, now: number): GateView {
@@ -63,6 +65,8 @@ export interface ProjectSummary {
     severity: Severity;
     maskedPreview: string;
     status: StoredFinding['status'];
+    presentInText: boolean;
+    dismissReason?: string;
     firstSeenAt: number;
   }>;
   hygieneScore: number;
@@ -96,6 +100,8 @@ export function summarizeProject(
         severity: finding.severity,
         maskedPreview: finding.maskedPreview,
         status: finding.status,
+        presentInText: finding.presentInText,
+        ...(finding.dismissReason ? { dismissReason: finding.dismissReason } : {}),
         firstSeenAt: finding.firstSeenAt,
       });
     }

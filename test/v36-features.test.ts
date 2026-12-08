@@ -39,10 +39,10 @@ beforeEach(() => {
   fakeKvs.reset();
 });
 
-describe('v3.6.0 expanded 42-detector catalogue', () => {
-  it('ships 42 detectors and keeps frontend DETECTOR_COUNT in sync', async () => {
-    expect(DETECTORS).toHaveLength(42);
-    expect(DETECTOR_COUNT).toBe(42);
+describe('v3.6.0 expanded detector catalogue', () => {
+  it('ships 48 detectors and keeps frontend DETECTOR_COUNT in sync', async () => {
+    expect(DETECTORS).toHaveLength(48);
+    expect(DETECTOR_COUNT).toBe(48);
     const fs = await import('node:fs');
     const sharedSrc = fs.readFileSync(new URL('../src/frontend/shared.tsx', import.meta.url), 'utf8');
     expect(sharedSrc).toContain(`export const DETECTOR_COUNT = ${DETECTORS.length};`);

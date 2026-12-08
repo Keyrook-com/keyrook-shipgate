@@ -198,7 +198,8 @@ export function assessRelease(context: ReleaseContext, policy: ShipPolicy = DEFA
   let verdict: Verdict;
   if (blockingFindings.length > 0) {
     verdict = 'BLOCKED_SECRETS';
-    reasons.push(`${plural(blockingFindings.length, 'high-severity secret')} must be rotated before shipping`);
+    const label = policy.blockingSeverities.includes('MEDIUM') ? 'blocking secret' : 'high-severity secret';
+    reasons.push(`${plural(blockingFindings.length, label)} must be rotated before shipping`);
   } else if (unresolved.length > 0) {
     verdict = 'BLOCKED_DEPENDENCY';
     reasons.push(`Waiting on ${unresolved.map((b) => b.key).join(', ')}`);

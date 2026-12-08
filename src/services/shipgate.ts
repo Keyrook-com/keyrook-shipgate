@@ -134,14 +134,18 @@ export interface IssueScan {
 export async function scanIssue(issueKeyInput: unknown, caller: Caller, now = Date.now()): Promise<IssueScan> {
   const issueKey = requireIssueKey(issueKeyInput);
   const issue = await guarded(() => atl.getIssue(caller.principal, issueKey), `Work item ${issueKey} was not found or you cannot see it`);
-  const comments = await atl.getIssueComments(caller.principal, issueKey).catch(() => []);
-  const fingerprintKey = await store.derivedKey('fingerprint');
+  const projectKey = issue.fields.project?.key ?? projectKeyOf(issueKey);
+  const [comments, fingerprintKey, policy] = await Promise.all([
+    atl.getIssueComments(caller.principal, issueKey).catch(() => []),
+    store.derivedKey('fingerprint'),
+    projectPolicy(projectKey),
+  ]);
 
   const scanned: SecretFinding[] = [];
   const refs = new Set<string>();
   const scanInto = (text: string, location: ScanLocation) => {
     refs.add(locationRef(location));
-    scanned.push(...scanText(text, { location, fingerprintKey }).findings);
+    scanned.push(...scanText(text, { location, fingerprintKey, allowlist: policy.allowlist }).findings);
   };
   scanInto(issue.fields.summary ?? '', { kind: 'jira-summary', ref: issueKey });
   scanInto(adfToText(issue.fields.description), { kind: 'jira-description', ref: issueKey });
@@ -154,7 +158,7 @@ export async function scanIssue(issueKeyInput: unknown, caller: Caller, now = Da
   const record: store.IssueScanRecord = {
     issueKey,
     issueId: issue.id,
-    projectKey: issue.fields.project?.key ?? projectKeyOf(issueKey),
+    projectKey,
     // Summaries are user text too: store them redacted.
     summary: redactText(issue.fields.summary ?? '').slice(0, 255),
     scannedAt: now,
@@ -170,13 +174,13 @@ export interface PageScan {
   newFindings: StoredFinding[];
 }
 
-export async function scanPage(pageId: string, caller: Caller, now = Date.now()): Promise<PageScan> {
+export async function scanPage(pageId: string, caller: Caller, now = Date.now(), allowlist?: readonly string[]): Promise<PageScan> {
   if (!/^\d{1,20}$/.test(pageId)) throw new ShipGateError('INVALID_INPUT', 'pageId must be a numeric Confluence page id');
   const page = await guarded(() => atl.getConfluencePage(caller.principal, pageId), `Page ${pageId} was not found or you cannot see it`);
   const fingerprintKey = await store.derivedKey('fingerprint');
   const location: ScanLocation = { kind: 'confluence-page', ref: pageId };
   const text = `${page.title ?? ''}\n${storageToText(page.body?.storage?.value)}`;
-  const scanned = scanText(text, { location, fingerprintKey }).findings;
+  const scanned = scanText(text, { location, fingerprintKey, allowlist }).findings;
   const existing = await store.getPageScan(pageId);
   const merged = mergeFindings(existing?.findings ?? [], scanned, new Set([locationRef(location)]), now);
   const record: store.PageScanRecord = {
@@ -303,7 +307,21 @@ async function teamworkGraphSignals(issue: atl.JiraIssue, docs: readonly LinkedD
   };
 }
 
-async function gatherContext(issue: atl.JiraIssue, caller: Caller, now: number): Promise<GatheredContext> {
+async function flagPageFindings(pageId: string, newFindings: readonly StoredFinding[], actor: string, now: number): Promise<void> {
+  const claimed: StoredFinding[] = [];
+  for (const finding of newFindings) {
+    if (await store.claimFindingFlag(`page:${pageId}`, finding.id, now)) claimed.push(finding);
+  }
+  if (claimed.length === 0) return;
+  await store.recordAudit(CONFLUENCE_AUDIT_SCOPE, {
+    at: now,
+    type: 'SECRET_DETECTED',
+    actor,
+    detail: { pageId, count: claimed.length, rules: [...new Set(claimed.map((f) => f.ruleId))].join(',') },
+  });
+}
+
+async function gatherContext(issue: atl.JiraIssue, caller: Caller, now: number, allowlist?: readonly string[]): Promise<GatheredContext> {
   const remoteLinks = await atl.getRemoteLinks(caller.principal, issue.key).catch(() => []);
   const linked = parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS);
 
@@ -313,7 +331,8 @@ async function gatherContext(issue: atl.JiraIssue, caller: Caller, now: number):
   await Promise.all(
     linked.map(async (doc) => {
       try {
-        const { page, record } = await scanPage(doc.pageId, caller, now);
+        const { page, record, newFindings } = await scanPage(doc.pageId, caller, now, allowlist);
+        if (newFindings.length > 0) await flagPageFindings(doc.pageId, newFindings, caller.accountId || 'app', now);
         pageScans.push(record);
         accessible.add(doc.pageId);
         restDocs.push(applyConfluencePageMetadata(doc, page));
@@ -361,19 +380,19 @@ export interface Evaluation {
 export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Date.now()): Promise<Evaluation> {
   const scan = await scanIssue(issueKeyInput, caller, now);
   const { issue, record } = scan;
+  const policy = await projectPolicy(record.projectKey);
   // Any path that discovers a new leak flags it, not only the product trigger.
   if (scan.newFindings.length > 0) await flagIssue(scan, caller.accountId || 'app', now);
-  const context = await gatherContext(issue, caller, now);
+  const context = await gatherContext(issue, caller, now, policy.allowlist);
   const allFindings = [...record.findings, ...context.pageScans.flatMap((p) => p.findings)];
   const open: OpenFinding[] = openFindings(allFindings).map((f) => ({ id: f.id, ruleId: f.ruleId, severity: f.severity, location: f.location }));
   const unresolved = context.signals.blockers.filter((b) => b.statusCategory !== 'done').map((b) => b.key);
   const contextHash = computeContextHash({ issueKey: issue.key, openFindings: open, unresolvedBlockerKeys: unresolved });
 
   const gateKey = await store.derivedKey('gate-signing');
-  const [gates, pending, policy] = await Promise.all([
+  const [gates, pending] = await Promise.all([
     store.listGates(`${issue.key}:`),
     store.listPending(`${issue.key}:`),
-    projectPolicy(record.projectKey),
   ]);
   const gateViews: GateStatusView[] = gates
     .map((gate) => {
@@ -784,7 +803,9 @@ export async function markFindingRotated(input: unknown, caller: Caller, now = D
     await store.saveIssueScan({ ...record, findings: result.findings });
   } else {
     const pageId = typeof source.locationRef === 'string' ? source.locationRef : '';
-    const page = pageId ? await store.getPageScan(pageId) : undefined;
+    if (!/^\d{1,20}$/.test(pageId)) throw new ShipGateError('NOT_FOUND', 'Open finding not found');
+    await guarded(() => atl.getConfluencePage('user', pageId), `Page ${pageId} was not found or you cannot see it`);
+    const page = await store.getPageScan(pageId);
     const result = markRotated(page?.findings ?? [], findingId, caller.accountId, now);
     if (!page || !result.changed) throw new ShipGateError('NOT_FOUND', 'Open finding not found');
     await store.savePageScan({ ...page, findings: result.findings });
@@ -792,6 +813,63 @@ export async function markFindingRotated(input: unknown, caller: Caller, now = D
   await store.recordAudit(projectKeyOf(issueKey), { at: now, type: 'SECRET_ROTATED', actor: caller.accountId, issueKey, detail: { findingId } });
   await syncIssuePropertyFromStored(issueKey, now);
   return { rotated: true };
+}
+
+/**
+ * Bulk-marks every open finding on a work item and its accessible linked
+ * Confluence pages as rotated in a single audited operation (ideal after
+ * rotating an accidentally pasted `.env` block).
+ */
+export async function markAllFindingsRotated(input: unknown, caller: Caller, now = Date.now()) {
+  requireUser(caller);
+  const source = (input ?? {}) as Record<string, unknown>;
+  const issueKey = requireIssueKey(source.issueKey);
+  await guarded(() => atl.getIssue('user', issueKey), `Work item ${issueKey} was not found or you cannot see it`);
+
+  const rotatedIds: string[] = [];
+  const record = await store.getIssueScan(issueKey);
+  if (record) {
+    let findings = record.findings;
+    for (const f of openFindings(record.findings)) {
+      const res = markRotated(findings, f.id, caller.accountId, now);
+      if (res.changed) {
+        findings = res.findings;
+        rotatedIds.push(f.id);
+      }
+    }
+    if (rotatedIds.length > 0) await store.saveIssueScan({ ...record, findings });
+  }
+
+  const remoteLinks = await atl.getRemoteLinks('user', issueKey).catch(() => []);
+  const linked = parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS);
+  for (const doc of linked) {
+    const canRead = await atl.getConfluencePage('user', doc.pageId).then(() => true).catch(() => false);
+    if (!canRead) continue;
+    const page = await store.getPageScan(doc.pageId);
+    if (!page) continue;
+    let pageFindings = page.findings;
+    let pageChanged = false;
+    for (const f of openFindings(page.findings)) {
+      const res = markRotated(pageFindings, f.id, caller.accountId, now);
+      if (res.changed) {
+        pageFindings = res.findings;
+        rotatedIds.push(f.id);
+        pageChanged = true;
+      }
+    }
+    if (pageChanged) await store.savePageScan({ ...page, findings: pageFindings });
+  }
+
+  if (rotatedIds.length === 0) throw new ShipGateError('CONFLICT', 'There are no open findings left to mark rotated');
+  await store.recordAudit(projectKeyOf(issueKey), {
+    at: now,
+    type: 'SECRET_ROTATED',
+    actor: caller.accountId,
+    issueKey,
+    detail: { count: rotatedIds.length, bulk: true, findingIds: rotatedIds.slice(0, 10).join(',') },
+  });
+  await syncIssuePropertyFromStored(issueKey, now);
+  return { rotated: true, count: rotatedIds.length };
 }
 
 /**
@@ -845,7 +923,9 @@ export async function dismissFinding(input: unknown, caller: Caller, now = Date.
     await store.saveIssueScan({ ...record, findings: result.findings });
   } else {
     const pageId = typeof source.locationRef === 'string' ? source.locationRef : '';
-    const page = pageId ? await store.getPageScan(pageId) : undefined;
+    if (!/^\d{1,20}$/.test(pageId)) throw new ShipGateError('NOT_FOUND', 'Open finding not found');
+    await guarded(() => atl.getConfluencePage('user', pageId), `Page ${pageId} was not found or you cannot see it`);
+    const page = await store.getPageScan(pageId);
     const pageMatch = page?.findings.find((f) => f.id === findingId);
     if (!page || !pageMatch) throw new ShipGateError('NOT_FOUND', 'Open finding not found');
     await checkAdminForSeverity(pageMatch.severity);
@@ -867,7 +947,8 @@ export async function postSanitizedComment(input: unknown, caller: Caller, now =
     throw new ShipGateError('INVALID_INPUT', 'Comment text is required');
   }
   await guarded(() => atl.getIssue('user', issueKey), `Work item ${issueKey} was not found or you cannot see it`);
-  const sanitized = sanitizeDraftText(source.text);
+  const policy = await projectPolicy(projectKeyOf(issueKey));
+  const sanitized = sanitizeDraftText(source.text, { allowlist: policy.allowlist });
   const lines = sanitized.sanitizedText.split(/\r?\n/);
   await guarded(() => atl.addIssueComment('user', issueKey, adfParagraphs(...lines)), `Could not post comment to ${issueKey}`);
   await store.recordAudit(projectKeyOf(issueKey), {
@@ -899,9 +980,21 @@ export async function projectOverview(projectKey: string, caller: Caller, now = 
     store.getProjectPolicy(projectKey),
   ]);
   const summary: ProjectSummary = summarizeProject(projectKey, scans, gates, pending, now);
+  const openByIssue = new Map(scans.map((s) => [s.issueKey, openFindings(s.findings)]));
+  const gateViews = gates
+    .map((g) => {
+      const view = toGateView(g, now);
+      if (view.lifecycle === 'ACTIVE') {
+        const drifted = openByIssue.get(view.issueKey)?.some((f) => f.firstSeenAt > view.issuedAt) ?? false;
+        if (drifted) return { ...view, likelyDrifted: true };
+      }
+      return view;
+    })
+    .sort((a, b) => b.issuedAt - a.issuedAt)
+    .slice(0, 20);
   return {
     summary,
-    gates: gates.map((g) => toGateView(g, now)).sort((a, b) => b.issuedAt - a.issuedAt).slice(0, 20),
+    gates: gateViews,
     pending: pending.sort((a, b) => b.requestedAt - a.requestedAt).slice(0, 20),
     audit,
     // listAudit returns newest first; the chain check walks oldest to newest.
@@ -933,7 +1026,17 @@ export async function saveProjectPolicy(projectKeyInput: unknown, input: unknown
     at: now,
     type: 'POLICY_UPDATED',
     actor: caller.accountId,
-    detail: { changes: changes.join('; '), ...validated.value },
+    detail: {
+      changes: changes.join('; '),
+      minShipScore: validated.value.minShipScore,
+      requireRunbook: validated.value.requireRunbook,
+      defaultTtlMinutes: validated.value.defaultTtlMinutes,
+      defaultMaxUses: validated.value.defaultMaxUses,
+      autoCommentOnLeak: validated.value.autoCommentOnLeak,
+      requireSeparateApprover: validated.value.requireSeparateApprover,
+      blockOnMediumSecrets: validated.value.blockOnMediumSecrets,
+      allowlist: validated.value.allowlist.join(','),
+    },
   });
   return { policy: validated.value, changed: true, changes };
 }
@@ -959,11 +1062,17 @@ export async function scanProject(projectKey: string, caller: Caller, now = Date
   return { scannedIssues, newFindings };
 }
 
-/** Adds the alert label, optional redacted warning comment, and an audit event for new findings on an issue. */
+/** Adds the alert label, optional redacted warning comment, and an audit event for newly claimed findings on an issue. */
 async function flagIssue(scan: IssueScan, actor: string, now: number): Promise<void> {
+  const claimed: StoredFinding[] = [];
+  for (const finding of scan.newFindings) {
+    if (await store.claimFindingFlag(scan.record.issueKey, finding.id, now)) claimed.push(finding);
+  }
+  if (claimed.length === 0) return;
+
   const policy = await projectPolicy(scan.record.projectKey);
   const blockingSevs = toShipPolicy(policy).blockingSeverities;
-  const blockingNew = scan.newFindings.filter((f) => blockingSevs.includes(f.severity));
+  const blockingNew = claimed.filter((f) => blockingSevs.includes(f.severity));
   if (blockingNew.length > 0 && !(scan.issue.fields.labels ?? []).includes(ALERT_LABEL)) {
     await atl.addIssueLabel(scan.record.issueKey, ALERT_LABEL).catch(() => undefined);
   }
@@ -984,20 +1093,21 @@ async function flagIssue(scan: IssueScan, actor: string, now: number): Promise<v
     actor,
     issueKey: scan.record.issueKey,
     detail: {
-      count: scan.newFindings.length,
-      rules: [...new Set(scan.newFindings.map((f) => f.ruleId))].join(','),
-      highestSeverity: scan.newFindings[0]?.severity ?? null,
+      count: claimed.length,
+      rules: [...new Set(claimed.map((f) => f.ruleId))].join(','),
+      highestSeverity: claimed[0]?.severity ?? null,
     },
   });
 }
 
-/** Removes the shipgate-secret-alert label automatically once all blocking secrets on the work item are rotated or dismissed. */
+/** Keeps the shipgate-secret-alert label aligned with open blocking findings across both Jira and linked Confluence pages. */
 async function syncAlertLabel(issue: atl.JiraIssue, open: readonly Pick<OpenFinding, 'severity'>[], policy: ProjectPolicy): Promise<void> {
   const labels = issue.fields.labels ?? [];
-  if (!labels.includes(ALERT_LABEL)) return;
   const blockingSevs = toShipPolicy(policy).blockingSeverities;
   const hasBlocking = open.some((f) => blockingSevs.includes(f.severity));
-  if (!hasBlocking) {
+  if (hasBlocking && !labels.includes(ALERT_LABEL)) {
+    await atl.addIssueLabel(issue.key, ALERT_LABEL).catch(() => undefined);
+  } else if (!hasBlocking && labels.includes(ALERT_LABEL)) {
     await atl.removeIssueLabel(issue.key, ALERT_LABEL).catch(() => undefined);
   }
 }
@@ -1022,16 +1132,21 @@ export async function validateWorkflowTransition(
   try {
     if (mode === 'secrets-only') {
       const scan = await scanIssue(issueKeyInput, caller, now);
+      const policy = await projectPolicy(scan.record.projectKey);
+      if (scan.newFindings.length > 0) await flagIssue(scan, 'app', now);
       const remoteLinks = await atl.getRemoteLinks(caller.principal, scan.record.issueKey).catch(() => []);
       const linked = parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS);
       const pageFindings: StoredFinding[] = [];
       await Promise.all(
         linked.map(async (doc) => {
-          const pageScan = await scanPage(doc.pageId, caller, now).catch(() => null);
-          if (pageScan) pageFindings.push(...pageScan.record.findings);
+          const pageScan = await scanPage(doc.pageId, caller, now, policy.allowlist).catch(() => null);
+          if (pageScan) {
+            if (pageScan.newFindings.length > 0) await flagPageFindings(doc.pageId, pageScan.newFindings, 'app', now);
+            pageFindings.push(...pageScan.record.findings);
+          }
         }),
       );
-      const policy = await projectPolicy(scan.record.projectKey);
+      await syncIssuePropertyFromScan(scan, now);
       const blockingSevs = toShipPolicy(policy).blockingSeverities;
       const allFindings = [...scan.record.findings, ...pageFindings];
       const blocking = openFindings(allFindings).filter((f) => blockingSevs.includes(f.severity));
@@ -1061,11 +1176,12 @@ export async function validateWorkflowTransition(
   }
 }
 
-/** Pure in-memory pre-paste sanitizer: stores nothing, logs nothing. */
-export async function sanitizeDraft(textInput: unknown, caller: Caller): Promise<SanitizeResult> {
+/** Pure in-memory pre-paste sanitizer: stores nothing, logs nothing. Respects the project's literal allowlist when a project key is supplied. */
+export async function sanitizeDraft(textInput: unknown, caller: Caller, projectKeyInput?: string): Promise<SanitizeResult> {
   requireUser(caller);
   if (typeof textInput !== 'string') throw new ShipGateError('INVALID_INPUT', 'Text to sanitize is required');
-  return sanitizeDraftText(textInput);
+  const allowlist = projectKeyInput && PROJECT_KEY.test(projectKeyInput) ? (await projectPolicy(projectKeyInput)).allowlist : undefined;
+  return sanitizeDraftText(textInput, { allowlist });
 }
 
 /** Generates a synthetic leaky log snippet for trying the pre-paste sanitizer without real credentials. */
@@ -1323,12 +1439,7 @@ export async function handlePageEvent(pageId: unknown, now = Date.now()): Promis
   const caller: Caller = { accountId: 'trigger', principal: 'app', via: 'trigger' };
   const scan = await scanPage(String(pageId), caller, now);
   if (scan.newFindings.length > 0) {
-    await store.recordAudit(CONFLUENCE_AUDIT_SCOPE, {
-      at: now,
-      type: 'SECRET_DETECTED',
-      actor: 'trigger',
-      detail: { pageId: String(pageId), count: scan.newFindings.length, rules: [...new Set(scan.newFindings.map((f) => f.ruleId))].join(',') },
-    });
+    await flagPageFindings(String(pageId), scan.newFindings, 'trigger', now);
   }
   return { newFindings: scan.newFindings.length };
 }
@@ -1364,8 +1475,9 @@ export async function seedDemoIssue(projectKey: string, caller: Caller, now = Da
     '',
     'These are ShipGate synthetic demo credentials: random values that were never issued by any provider.',
   );
+  const issueType = await atl.pickCreatableIssueType('user', projectKey);
   const created = await guarded(
-    () => atl.createIssue('user', { projectKey, summary: 'ShipGate demo: deploy checkout-service v2.4', description, labels: [DEMO_LABEL] }),
+    () => atl.createIssue('user', { projectKey, summary: 'ShipGate demo: deploy checkout-service v2.4', description, labels: [DEMO_LABEL], issueType }),
     `Could not create a demo work item in ${projectKey}`,
   );
   await atl

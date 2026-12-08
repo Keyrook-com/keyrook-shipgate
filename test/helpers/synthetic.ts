@@ -94,6 +94,12 @@ export function buildSamples(seed = 2026): Sample[] {
     ['stripe-webhook-secret', `whsec_${r(36)}`, (s) => `STRIPE_WEBHOOK_SECRET=${s}`],
     ['datadog-api-key', r(32, HEX), (s) => `DD_API_KEY=${s}`],
     ['vercel-access-token', r(28), (s) => `VERCEL_TOKEN=${s}`],
+    ['sentry-auth-token', `sntrys_${r(64, URLSAFE)}`, (s) => `SENTRY_AUTH_TOKEN=${s}`],
+    ['resend-api-key', `re_${r(32)}`, (s) => `RESEND_API_KEY=${s}`],
+    ['telegram-bot-token', `${r(9, DIGITS)}:AA${r(33, URLSAFE)}`, (s) => `TELEGRAM_BOT_TOKEN=${s}`],
+    ['http-basic-auth', Buffer.from(`deploy:K9${r(14)}!`, 'utf8').toString('base64'), (s) => `curl -H "Authorization: Basic ${s}" https://api.acme.internal/v1`],
+    ['curl-basic-auth', `P9${r(14)}!`, (s) => `curl -u deploy:${s} https://api.acme.internal/deploy`],
+    ['http-bearer-token', `tok_${r(32)}`, (s) => `curl -H "Authorization: Bearer ${s}" https://api.acme.internal/v1`],
     ['generic-secret-assignment', `Q7${r(18)}`, (s) => `SERVICE_PASSWORD=${s}`],
   ];
   return samples.map(([ruleId, secret, wrap]) => ({ ruleId, secret, text: wrap(secret) }));

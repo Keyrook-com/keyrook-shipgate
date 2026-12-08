@@ -54,8 +54,8 @@ function define(name: string, handler: (payload: Record<string, unknown>, contex
   });
 }
 
-// Jira issue panel & right sidebar issue context
-define('getIssueState', (_payload, context) => shipgate.issuePanelState(issueKeyOf(context), caller(context)));
+// Jira issue panel, right sidebar issue context & project-page quick inspect
+define('getIssueState', (payload, context) => shipgate.issuePanelState(issueKeyInView(payload, context), caller(context)));
 define('getIssueContext', (_payload, context) => shipgate.issueContextSummary(issueKeyOf(context), caller(context)));
 define('requestGate', (payload, context) =>
   shipgate.requestGate(
@@ -63,12 +63,15 @@ define('requestGate', (payload, context) =>
     caller(context),
   ),
 );
-define('approveGate', (payload, context) => shipgate.approveGate({ ...payload, issueKey: issueKeyOf(context) }, caller(context)));
+define('approveGate', (payload, context) => shipgate.approveGate({ ...payload, issueKey: issueKeyInView(payload, context) }, caller(context)));
 define('revokeGate', (payload, context) =>
   shipgate.revokeGate({ issueKey: issueKeyOf(context), gateId: payload.gateId, reason: payload.reason }, caller(context)),
 );
 define('markRotated', (payload, context) =>
   shipgate.markFindingRotated({ issueKey: issueKeyOf(context), findingId: payload.findingId, locationRef: payload.locationRef }, caller(context)),
+);
+define('markAllRotated', (_payload, context) =>
+  shipgate.markAllFindingsRotated({ issueKey: issueKeyOf(context) }, caller(context)),
 );
 define('dismissFinding', (payload, context) =>
   shipgate.dismissFinding(
@@ -98,7 +101,11 @@ define('getProjectAttestation', (_payload, context) => shipgate.projectAttestati
 define('scanProject', (_payload, context) => shipgate.scanProject(projectKeyOf(context), caller(context)));
 define('seedDemo', (_payload, context) => shipgate.seedDemoIssue(projectKeyOf(context), caller(context)));
 define('saveProjectPolicy', (payload, context) => shipgate.saveProjectPolicy(projectKeyOf(context), payload.policy, caller(context)));
-define('sanitizeDraft', (payload, context) => shipgate.sanitizeDraft(payload.text, caller(context)));
+define('sanitizeDraft', (payload, context) => {
+  const issueKey = issueKeyOf(context);
+  const projectKey = projectKeyOf(context) || (issueKey ? projectOfIssue(issueKey) : undefined);
+  return shipgate.sanitizeDraft(payload.text, caller(context), projectKey);
+});
 define('getSanitizeSample', (_payload, context) => shipgate.sampleSanitizeDraft(caller(context)));
 
 // Jira dashboard gadget

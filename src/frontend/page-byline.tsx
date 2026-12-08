@@ -9,6 +9,7 @@ import ForgeReconciler, {
   Code,
   CodeBlock,
   DynamicTable,
+  Form,
   Inline,
   Label,
   ModalTransition,
@@ -21,6 +22,7 @@ import ForgeReconciler, {
   Text,
   TextArea,
   Tooltip,
+  useForm,
 } from '@forge/react';
 import type { StoredFinding } from '../core/findings';
 import type { SanitizeResult } from '../core/sanitizer';
@@ -34,7 +36,6 @@ import {
   RotationSteps,
   SeverityLozenge,
   call,
-  inputValue,
   relativeTime,
   useMutation,
   useResolverData,
@@ -47,20 +48,61 @@ interface PageState {
   findings: StoredFinding[];
 }
 
+function PageSanitizeForm({
+  initialText,
+  busy,
+  onSanitize,
+  onLoadSample,
+}: {
+  initialText: string;
+  busy: string | null;
+  onSanitize: (text: string) => void;
+  onLoadSample: () => void;
+}) {
+  const { handleSubmit, register, getFieldId } = useForm<{ raw: string }>({ defaultValues: { raw: initialText } });
+  const submit = handleSubmit((values) => {
+    const text = String(values.raw ?? '');
+    if (text.trim().length > 0) onSanitize(text);
+  });
+  return (
+    <Form onSubmit={submit}>
+      <Stack space="space.075">
+        <Label labelFor={getFieldId('raw')}>Draft text</Label>
+        <TextArea
+          {...register('raw')}
+          isMonospaced
+          minimumRows={4}
+          resize="vertical"
+          spellCheck={false}
+          placeholder="Paste a deployment log or .env snippet to scrub before publishing…"
+        />
+        <ButtonGroup label="Confluence sanitizer actions">
+          <Button appearance="primary" spacing="compact" type="submit" isDisabled={busy !== null}>
+            {busy === 'sanitize' ? 'Scrubbing…' : 'Sanitize text'}
+          </Button>
+          <Button appearance="subtle" spacing="compact" isDisabled={busy !== null} onClick={onLoadSample}>
+            {busy === 'sample' ? 'Loading…' : 'Load sample'}
+          </Button>
+        </ButtonGroup>
+      </Stack>
+    </Form>
+  );
+}
+
 function PageSanitizeTab() {
   const { busy, run } = useMutation();
-  const [raw, setRaw] = useState('');
+  const [seed, setSeed] = useState({ epoch: 0, text: '' });
   const [result, setResult] = useState<SanitizeResult | null>(null);
 
-  const sanitize = async () => {
-    const out = await run('sanitize', () => call<SanitizeResult>('sanitizeDraft', { text: raw }));
+  const sanitize = async (text: string) => {
+    const out = await run('sanitize', () => call<SanitizeResult>('sanitizeDraft', { text }));
     if (out) setResult(out);
   };
 
   const loadSample = async () => {
     const out = await run('sample', () => call<{ sample: string }>('getSanitizeSample'));
     if (out) {
-      setRaw(out.sample);
+      setSeed((prev) => ({ epoch: prev.epoch + 1, text: out.sample }));
       setResult(null);
     }
   };
@@ -71,30 +113,13 @@ function PageSanitizeTab() {
         Paste a runbook snippet, config, or log here before adding it to this Confluence page. ShipGate scrubs all credentials in memory
         and stores nothing.
       </Text>
-      <Stack space="space.075">
-        <Label labelFor="shipgate-page-sanitize-input">Draft text</Label>
-        <TextArea
-          id="shipgate-page-sanitize-input"
-          isMonospaced
-          minimumRows={4}
-          resize="vertical"
-          spellCheck={false}
-          placeholder="Paste a deployment log or .env snippet to scrub before publishing…"
-          value={raw}
-          onChange={(e) => {
-            setRaw(inputValue(e));
-            setResult(null);
-          }}
-        />
-        <ButtonGroup label="Confluence sanitizer actions">
-          <Button appearance="primary" spacing="compact" isDisabled={busy !== null || raw.trim().length === 0} onClick={() => void sanitize()}>
-            {busy === 'sanitize' ? 'Scrubbing…' : 'Sanitize text'}
-          </Button>
-          <Button appearance="subtle" spacing="compact" isDisabled={busy !== null} onClick={() => void loadSample()}>
-            {busy === 'sample' ? 'Loading…' : 'Load sample'}
-          </Button>
-        </ButtonGroup>
-      </Stack>
+      <PageSanitizeForm
+        key={seed.epoch}
+        initialText={seed.text}
+        busy={busy}
+        onSanitize={(text) => void sanitize(text)}
+        onLoadSample={() => void loadSample()}
+      />
       {result ? (
         result.findingsCount === 0 ? (
           <SectionMessage appearance="success" title="No secrets detected">

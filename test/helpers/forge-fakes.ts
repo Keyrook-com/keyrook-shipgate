@@ -56,6 +56,9 @@ class FakeSite {
   remoteLinks = new Map<string, unknown[]>();
   issueProperties = new Map<string, Record<string, unknown>>();
   pages = new Map<string, FakePage>();
+  forbiddenPages = new Set<string>();
+  issueTypesByProject = new Map<string, Array<{ id: string; name: string; subtask?: boolean }>>();
+  lastCreatedIssueType: unknown = undefined;
   projects: Array<{ key: string; name: string }> = [{ key: 'SHIP', name: 'ShipGate Test' }];
   canApprove = true;
   twg = { fail: false, owners: {} as Record<string, string[]>, creators: {} as Record<string, string[]>, pullRequests: 0, deniedCalls: 0 };
@@ -68,6 +71,9 @@ class FakeSite {
     this.remoteLinks.clear();
     this.issueProperties.clear();
     this.pages.clear();
+    this.forbiddenPages.clear();
+    this.issueTypesByProject.clear();
+    this.lastCreatedIssueType = undefined;
     this.projects = [{ key: 'SHIP', name: 'ShipGate Test' }];
     this.canApprove = true;
     this.twg = { fail: false, owners: {}, creators: {}, pullRequests: 0, deniedCalls: 0 };
@@ -158,8 +164,13 @@ class FakeSite {
       return response(200, { issues });
     }
     if (resource !== 'issue') return response(404);
+    if (key === 'createmeta' && sub && propKey === 'issuetypes' && method === 'GET') {
+      const types = this.issueTypesByProject.get(sub);
+      return types ? response(200, { issueTypes: types }) : response(404);
+    }
     if (!key && method === 'POST') {
       const body = JSON.parse(init?.body ?? '{}');
+      this.lastCreatedIssueType = body.fields.issuetype;
       const project = body.fields.project.key;
       const count = [...this.issues.keys()].filter((k) => k.startsWith(`${project}-`)).length;
       const issue = this.addIssue({ key: `${project}-${count + 100}`, summary: body.fields.summary, description: body.fields.description, labels: body.fields.labels });
@@ -195,6 +206,7 @@ class FakeSite {
   private confluence(principal: Principal, path: string, init?: { method?: string }) {
     this.calls.push({ principal, product: 'confluence', method: init?.method ?? 'GET', path });
     const id = /\/wiki\/api\/v2\/pages\/(\d+)/.exec(path)?.[1];
+    if (principal === 'user' && id && this.forbiddenPages.has(id)) return response(403);
     const page = id ? this.pages.get(id) : undefined;
     if (!page) return response(404);
     return response(200, {

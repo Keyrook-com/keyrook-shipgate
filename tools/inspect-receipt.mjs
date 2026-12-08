@@ -106,7 +106,8 @@ function parseArgs(argv) {
     } else if (arg === '--receipt-env') {
       opts.receiptEnv = argv[++i];
     } else if (arg === '--issue') {
-      opts.issue = argv[++i];
+      const raw = argv[++i];
+      opts.issue = typeof raw === 'string' ? raw.trim().toUpperCase() : undefined;
     } else if (arg === '--scope') {
       opts.scope = argv[++i];
     } else if (arg === '--key-env') {

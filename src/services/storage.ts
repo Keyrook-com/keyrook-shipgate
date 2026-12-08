@@ -52,6 +52,7 @@ export const keys = {
   pending: (issueKey: string, gateId: string) => `pending:${issueKey}:${gateId}`,
   gate: (issueKey: string, gateId: string) => `gate:${issueKey}:${gateId}`,
   gateUse: (gateId: string, n: number) => `gateuse:${gateId}:${n}`,
+  findingFlag: (scopeRef: string, findingId: string) => `flag:${scopeRef}:${findingId}`,
   audit: (scope: string, seq: number) => `audit:${scope}:${String(MAX_SEQ - seq).padStart(10, '0')}`,
   auditHead: (scope: string) => `audit-head:${scope}`,
   personalDataReport: 'privacy:report',
@@ -99,6 +100,17 @@ export const deletePending = (issueKey: string, gateId: string) => kvs.delete(ke
 export async function claimGateUse(gateId: string, n: number, by: string, at: number): Promise<boolean> {
   try {
     await kvs.set(keys.gateUse(gateId, n), { by, at }, { keyPolicy: 'FAIL_IF_EXISTS' });
+    return true;
+  } catch (error) {
+    if (isKeyConflict(error)) return false;
+    throw error;
+  }
+}
+
+/** Atomically claims first-time alerting for a finding so concurrent triggers and UI scans never double-comment or double-audit. */
+export async function claimFindingFlag(scopeRef: string, findingId: string, at: number): Promise<boolean> {
+  try {
+    await kvs.set(keys.findingFlag(scopeRef, findingId), { at }, { keyPolicy: 'FAIL_IF_EXISTS' });
     return true;
   } catch (error) {
     if (isKeyConflict(error)) return false;

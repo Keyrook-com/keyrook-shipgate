@@ -7,7 +7,7 @@
  * (`[REDACTED:<RULE>]`) that will not re-trigger ShipGate once pasted.
  */
 import { DETECTORS, type Detector, type Severity } from './detectors';
-import { isPlaceholder, scanText, shannonEntropy } from './secret-scanner';
+import { isAllowlisted, isPlaceholder, scanText, shannonEntropy } from './secret-scanner';
 
 export const MAX_SANITIZE_CHARS = 50_000;
 
@@ -56,7 +56,7 @@ function placeholderTag(ruleId: string): string {
  * replaced with `[REDACTED:<RULE_ID>]` so the result can be pasted into Jira or
  * Confluence safely without leaking values or re-triggering secret alerts.
  */
-export function sanitizeDraftText(raw: string | null | undefined): SanitizeResult {
+export function sanitizeDraftText(raw: string | null | undefined, options?: { allowlist?: readonly string[] }): SanitizeResult {
   if (!raw) {
     return {
       sanitizedText: '',
@@ -69,9 +69,10 @@ export function sanitizeDraftText(raw: string | null | undefined): SanitizeResul
   }
   const truncated = raw.length > MAX_SANITIZE_CHARS;
   const input = truncated ? raw.slice(0, MAX_SANITIZE_CHARS) : raw;
+  const allowlist = options?.allowlist;
 
   // Reuse scanText for the exact deduplicated finding summary & masked previews.
-  const scan = scanText(input, { location: { kind: 'text', ref: 'pre-paste' } });
+  const scan = scanText(input, { location: { kind: 'text', ref: 'pre-paste' }, allowlist });
 
   // Collect exact non-overlapping spans using identical detector rules & priority.
   interface Span {
@@ -87,6 +88,7 @@ export function sanitizeDraftText(raw: string | null | undefined): SanitizeResul
       const span = match.indices?.[detector.group];
       if (!secret || !span) continue;
       if (isPlaceholder(secret)) continue;
+      if (isAllowlisted(secret, allowlist) || isAllowlisted(match[0], allowlist)) continue;
       const body = secret.slice(visiblePrefixOf(detector, secret).length);
       if (detector.minEntropy !== undefined && shannonEntropy(body) < detector.minEntropy) continue;
       if (detector.validate && !detector.validate(secret, Array.from(match))) continue;

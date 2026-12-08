@@ -73,6 +73,7 @@ modules:
           - verify-release-gate
           - consume-release-gate
           - revoke-release-gate
+          - review-project-release-hygiene
           - sanitize-before-post
           - export-release-attestation
 

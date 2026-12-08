@@ -12,7 +12,13 @@ export interface ReleaseAttestation {
   generatedAt: string;
   markdown: string;
   json: string;
+  /** Optional RFC-4180 CSV export of the verified SHA-256 audit chain (project compliance reports). */
+  csv?: string;
 }
+
+export type AttestationGate = GateView & {
+  check?: { valid: boolean; verdict?: string };
+};
 
 export interface IssueAttestationInput {
   issueKey: string;
@@ -20,7 +26,7 @@ export interface IssueAttestationInput {
   summary: string;
   assessment: ShipAssessment;
   findings: readonly StoredFinding[];
-  gates: readonly GateView[];
+  gates: readonly AttestationGate[];
   policy: ProjectPolicy;
   auditChain: ChainCheck;
   auditHeadHash: string | null;
@@ -43,12 +49,42 @@ function safeMdCode(value: string): string {
   return value.replace(/\|/g, '\\|').replace(/`/g, "'").replace(/:\/\//g, ':\u200B//');
 }
 
+/** Escapes a CSV cell per RFC 4180 and neutralizes spreadsheet formula prefixes. */
+function csvCell(value: string | number | null | undefined): string {
+  let str = value === null || value === undefined ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+  return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+}
+
+function buildAuditCsv(events: readonly AuditEvent[]): string {
+  const header = 'seq,timestamp,type,actor,issueKey,gateId,prevHash,hash,detail';
+  const rows = [...events]
+    .sort((a, b) => a.seq - b.seq)
+    .map((e) =>
+      [
+        e.seq,
+        iso(e.at),
+        e.type,
+        e.actor,
+        e.issueKey ?? '',
+        e.gateId ?? '',
+        e.prevHash,
+        e.hash,
+        JSON.stringify(e.detail),
+      ]
+        .map(csvCell)
+        .join(','),
+    );
+  return [header, ...rows].join('\n');
+}
+
 export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAttestation {
   const generatedAt = iso(input.generatedAt);
   const openCount = input.findings.filter((f) => f.status === 'OPEN').length;
   const rotatedCount = input.findings.filter((f) => f.status === 'ROTATED').length;
   const dismissedCount = input.findings.filter((f) => f.status === 'DISMISSED').length;
-  const activeGate = input.gates.find((g) => g.lifecycle === 'ACTIVE') ?? null;
+  const activeGate = input.gates.find((g) => g.lifecycle === 'ACTIVE' && g.check?.valid !== false) ?? null;
+  const driftedGates = input.gates.filter((g) => g.lifecycle === 'ACTIVE' && g.check?.valid === false).length;
 
   const payload = {
     schema: 'keyrook-shipgate/attestation/v1',
@@ -90,6 +126,7 @@ export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAtte
           maxUses: activeGate.maxUses,
         }
       : null,
+    driftedGates,
     auditChain: {
       verified: input.auditChain.ok,
       eventsChecked: input.auditChain.ok ? input.auditChain.length : 0,
@@ -105,7 +142,9 @@ export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAtte
     `- **Secret Hygiene:** ${openCount} open, ${rotatedCount} rotated${dismissedCount > 0 ? `, ${dismissedCount} dismissed` : ''} (zero raw secrets stored)`,
     activeGate
       ? `- **Release Gate:** \`${activeGate.gateId}\` (\`${activeGate.scope}\`, ${activeGate.usesConsumed}/${activeGate.maxUses} uses, expires \`${iso(activeGate.expiresAt)}\`)`
-      : `- **Release Gate:** None active`,
+      : driftedGates > 0
+        ? `- **Release Gate:** None valid (${driftedGates} invalidated by context drift)`
+        : `- **Release Gate:** None active`,
     `- **Audit Chain:** ${input.auditChain.ok ? `Verified (${input.auditChain.length} SHA-256 linked events${input.auditHeadHash ? `, head \`${input.auditHeadHash.slice(0, 16)}\`` : ''})` : 'Integrity check failed'}`,
     `- **Generated:** \`${generatedAt}\``,
   ];
@@ -138,6 +177,7 @@ export function buildProjectAttestation(input: ProjectAttestationInput): Release
     issuesWithOpenSecrets: input.summary.issuesWithOpenFindings,
     openSecrets: input.summary.openFindings,
     rotatedSecrets: input.summary.rotatedFindings,
+    dismissedSecrets: input.summary.dismissedFindings,
     gates: input.summary.gates,
     policy: input.policy,
     auditChain: {
@@ -151,9 +191,9 @@ export function buildProjectAttestation(input: ProjectAttestationInput): Release
     `### Keyrook ShipGate Compliance Snapshot (${input.summary.projectKey})`,
     '',
     `- **Hygiene Score:** **${input.summary.hygieneScore}%** (${input.summary.issuesScanned} work items scanned, ${input.summary.issuesWithOpenFindings} with open secrets)`,
-    `- **Open Secrets:** ${totalOpen} (${input.summary.openFindings.CRITICAL} critical, ${input.summary.openFindings.HIGH} high, ${input.summary.openFindings.MEDIUM} medium) · **Rotated:** ${input.summary.rotatedFindings}`,
+    `- **Open Secrets:** ${totalOpen} (${input.summary.openFindings.CRITICAL} critical, ${input.summary.openFindings.HIGH} high, ${input.summary.openFindings.MEDIUM} medium) · **Rotated:** ${input.summary.rotatedFindings}${input.summary.dismissedFindings > 0 ? ` · **Dismissed:** ${input.summary.dismissedFindings}` : ''}`,
     `- **Release Gates:** ${input.summary.gates.ACTIVE} active, ${input.summary.gates.pending} pending, ${input.summary.gates.REVOKED} revoked, ${input.summary.gates.EXHAUSTED} used`,
-    `- **Policy:** min score \`${input.policy.minShipScore}\`, runbook required \`${input.policy.requireRunbook ? 'on' : 'off'}\`, auto-comment alert \`${input.policy.autoCommentOnLeak ? 'on' : 'off'}\`, four-eyes \`${input.policy.requireSeparateApprover ? 'on' : 'off'}\`, block medium \`${input.policy.blockOnMediumSecrets ? 'on' : 'off'}\``,
+    `- **Policy:** min score \`${input.policy.minShipScore}\`, runbook required \`${input.policy.requireRunbook ? 'on' : 'off'}\`, auto-comment alert \`${input.policy.autoCommentOnLeak ? 'on' : 'off'}\`, four-eyes \`${input.policy.requireSeparateApprover ? 'on' : 'off'}\`, block medium \`${input.policy.blockOnMediumSecrets ? 'on' : 'off'}\`, allowlist \`${input.policy.allowlist.length}\``,
     `- **Audit Chain:** ${input.auditChain.ok ? `Verified (${input.auditChain.length} SHA-256 linked events${headHash ? `, head \`${headHash.slice(0, 16)}\`` : ''})` : 'Integrity check failed'}`,
     `- **Generated:** \`${generatedAt}\``,
   ];
@@ -162,5 +202,6 @@ export function buildProjectAttestation(input: ProjectAttestationInput): Release
     generatedAt,
     markdown: lines.join('\n'),
     json: JSON.stringify(payload, null, 2),
+    csv: buildAuditCsv(input.audit),
   };
 }

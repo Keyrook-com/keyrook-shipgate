@@ -10,6 +10,7 @@ import ForgeReconciler, {
   Code,
   CodeBlock,
   DynamicTable,
+  Form,
   Heading,
   Inline,
   Label,
@@ -34,6 +35,7 @@ import ForgeReconciler, {
   Textfield,
   Tooltip,
   User,
+  useForm,
   xcss,
 } from '@forge/react';
 import type { ReleaseAttestation } from '../core/attestation';
@@ -117,6 +119,8 @@ function ScoreSummary({ state }: { state: PanelState }) {
 function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => void }) {
   const { busy, run } = useMutation();
   const [dismissing, setDismissing] = useState<Finding | null>(null);
+  const [confirmRotateAll, setConfirmRotateAll] = useState(false);
+  const openCount = state.findings.filter((f) => f.status === 'OPEN').length;
   const docTitle = (pageId: string) => state.docs.find((d) => d.pageId === pageId)?.title ?? `page ${pageId}`;
   const where = (f: Finding) =>
     f.location.kind === 'confluence-page'
@@ -134,6 +138,15 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
       'Marked as rotated',
     );
     if (done) onChanged();
+  };
+
+  const rotateAll = async () => {
+    const res = await run('rotate-all', () => call<{ rotated: boolean; count: number }>('markAllRotated'));
+    setConfirmRotateAll(false);
+    if (res) {
+      flag('success', `Marked ${res.count} finding${res.count === 1 ? '' : 's'} rotated`, 'Ship Confidence and JQL posture updated.');
+      onChanged();
+    }
   };
 
   const dismiss = async (reason: string) => {
@@ -202,6 +215,18 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
 
   return (
     <Stack space="space.150">
+      {openCount > 1 ? (
+        <Inline spread="space-between" alignBlock="center" shouldWrap>
+          <Text size="small" color="color.text.subtle">
+            {`${openCount} open secrets awaiting rotation`}
+          </Text>
+          <Tooltip content="Confirm all exposed credentials on this work item and linked pages were rotated at their issuers">
+            <Button spacing="compact" isDisabled={busy !== null} onClick={() => setConfirmRotateAll(true)}>
+              {busy === 'rotate-all' ? 'Saving…' : `Mark all rotated (${openCount})`}
+            </Button>
+          </Tooltip>
+        </Inline>
+      ) : null}
       <DynamicTable
         head={{
           cells: [
@@ -224,6 +249,29 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
         with an audited reason.
       </Text>
       <ModalTransition>
+        {confirmRotateAll ? (
+          <Modal onClose={() => setConfirmRotateAll(false)} width="small">
+            <ModalHeader>
+              <ModalTitle appearance="warning">{`Mark all ${openCount} findings rotated?`}</ModalTitle>
+            </ModalHeader>
+            <ModalBody>
+              <Text>
+                Confirm every exposed credential on {state.issue.key} (and its linked Confluence pages) has already been revoked and
+                replaced at its issuer. This action is recorded in the SHA-256 audit chain.
+              </Text>
+            </ModalBody>
+            <ModalFooter>
+              <ButtonGroup label="Confirm bulk rotation">
+                <Button appearance="subtle" onClick={() => setConfirmRotateAll(false)}>
+                  Cancel
+                </Button>
+                <Button appearance="warning" isDisabled={busy !== null} onClick={() => void rotateAll()}>
+                  {busy === 'rotate-all' ? 'Saving…' : `Mark all ${openCount} rotated`}
+                </Button>
+              </ButtonGroup>
+            </ModalFooter>
+          </Modal>
+        ) : null}
         {dismissing ? (
           <ReasonModal
             title={`Dismiss ${dismissing.ruleName} as false positive?`}
@@ -300,16 +348,40 @@ function GateCheckModal({ result, onClose }: { result: Inspection; onClose: () =
   );
 }
 
+function ReceiptVerifyForm({ busy, onVerify }: { busy: string | null; onVerify: (receipt: string) => void }) {
+  const { handleSubmit, register, getFieldId } = useForm<{ receipt: string }>({ defaultValues: { receipt: '' } });
+  const submit = handleSubmit((values) => {
+    const trimmed = String(values.receipt ?? '').trim();
+    if (trimmed.length > 0) onVerify(trimmed);
+  });
+  return (
+    <Form onSubmit={submit}>
+      <Inline space="space.100" alignBlock="end">
+        <Box xcss={receiptField}>
+          <Textfield
+            {...register('receipt')}
+            id={getFieldId('receipt')}
+            aria-label="Gate receipt"
+            placeholder="sg1.…"
+          />
+        </Box>
+        <Button type="submit" isDisabled={busy !== null}>
+          {busy === 'check:receipt' ? 'Verifying…' : 'Verify receipt'}
+        </Button>
+      </Inline>
+    </Form>
+  );
+}
+
 function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => void }) {
   const { busy, run } = useMutation();
   const [scope, setScope] = useState(SCOPE_OPTIONS[0]!);
   const [ttl, setTtl] = useState(String(state.policy.defaultTtlMinutes));
   const [uses, setUses] = useState(String(state.policy.defaultMaxUses));
-  const [receipt, setReceipt] = useState<{ gateId: string; receipt: string } | null>(null);
+  const [receipt, setReceipt] = useState<{ gateId: string; scope: string; receipt: string } | null>(null);
   const [revoking, setRevoking] = useState<Gate | null>(null);
   const [denying, setDenying] = useState<Pending | null>(null);
   const [checked, setChecked] = useState<Inspection | null>(null);
-  const [pastedReceipt, setPastedReceipt] = useState('');
 
   const blocked = state.assessment.verdict === 'BLOCKED_SECRETS' || state.assessment.verdict === 'BLOCKED_DEPENDENCY';
   const request = { scope: scope.value, ttlMinutes: Number.parseInt(ttl, 10), maxUses: Number.parseInt(uses, 10) };
@@ -317,11 +389,11 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
   const approve = async (pending?: Pending) => {
     const result = await run(
       pending ? `approve:${pending.gateId}` : 'approve-new',
-      () => call<{ gate: { gateId: string }; receipt: string }>('approveGate', pending ? { pendingGateId: pending.gateId } : request),
+      () => call<{ gate: { gateId: string; scope: string }; receipt: string }>('approveGate', pending ? { pendingGateId: pending.gateId } : request),
       'Release gate approved',
     );
     if (result) {
-      setReceipt({ gateId: result.gate.gateId, receipt: result.receipt });
+      setReceipt({ gateId: result.gate.gateId, scope: result.gate.scope, receipt: result.receipt });
       onChanged();
     }
   };
@@ -523,23 +595,7 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
           Paste the signed sg1 receipt a pipeline or agent holds. ShipGate checks its HMAC signature, the stored gate and the live risk
           context, without using the gate.
         </Text>
-        <Inline space="space.100" alignBlock="end">
-          <Box xcss={receiptField}>
-            <Textfield
-              id="shipgate-receipt"
-              aria-label="Gate receipt"
-              placeholder="sg1.…"
-              value={pastedReceipt}
-              onChange={(e) => setPastedReceipt(inputValue(e))}
-            />
-          </Box>
-          <Button
-            isDisabled={busy !== null || pastedReceipt.trim().length === 0}
-            onClick={() => void inspect('check:receipt', { receipt: pastedReceipt.trim() })}
-          >
-            {busy === 'check:receipt' ? 'Verifying…' : 'Verify receipt'}
-          </Button>
-        </Inline>
+        <ReceiptVerifyForm busy={busy} onVerify={(value) => void inspect('check:receipt', { receipt: value })} />
       </Stack>
 
       <ModalTransition>
@@ -555,6 +611,16 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
                   Pipelines that are not connected to Atlassian can use this signed receipt instead:
                 </Text>
                 <CodeBlock text={receipt.receipt} language="text" shouldWrapLongLines />
+                <Stack space="space.050">
+                  <Text size="small" weight="bold">
+                    Quick handoff (CI / offline check)
+                  </Text>
+                  <CodeBlock
+                    text={`node tools/inspect-receipt.mjs --issue ${state.issue.key} --scope ${receipt.scope} "${receipt.receipt}"`}
+                    language="bash"
+                    shouldWrapLongLines
+                  />
+                </Stack>
                 <Text color="color.text.subtle" size="small">
                   The receipt is a capability for this gate only: it cannot read data, and revoking the gate or any new secret or blocker
                   invalidates it. It is not shown again.
@@ -691,27 +757,81 @@ function ContextTab({ state }: { state: PanelState }) {
   );
 }
 
+function SanitizeCommentForm({
+  issueKey,
+  initialText,
+  busy,
+  onPostClean,
+  onPreview,
+  onLoadSample,
+}: {
+  issueKey: string;
+  initialText: string;
+  busy: string | null;
+  onPostClean: (text: string) => void;
+  onPreview: (text: string) => void;
+  onLoadSample: () => void;
+}) {
+  const { handleSubmit, register, getValues, getFieldId } = useForm<{ raw: string }>({ defaultValues: { raw: initialText } });
+  const submit = handleSubmit((values) => {
+    const text = String(values.raw ?? '');
+    if (text.trim().length > 0) onPostClean(text);
+  });
+  return (
+    <Form onSubmit={submit}>
+      <Stack space="space.075">
+        <Label labelFor={getFieldId('raw')}>Draft comment</Label>
+        <TextArea
+          {...register('raw')}
+          isMonospaced
+          minimumRows={5}
+          resize="vertical"
+          spellCheck={false}
+          placeholder="Paste a deployment log or stack trace to scrub before commenting…"
+        />
+        <ButtonGroup label="Sanitize comment actions">
+          <Button appearance="primary" type="submit" isDisabled={busy !== null}>
+            {busy === 'post-clean' ? 'Posting clean comment…' : `Post clean comment to ${issueKey}`}
+          </Button>
+          <Button
+            isDisabled={busy !== null}
+            onClick={() => {
+              const text = String(getValues('raw') ?? '');
+              if (text.trim().length > 0) onPreview(text);
+            }}
+          >
+            {busy === 'preview-sanitize' ? 'Scrubbing…' : 'Preview redacted'}
+          </Button>
+          <Button appearance="subtle" isDisabled={busy !== null} onClick={onLoadSample}>
+            {busy === 'sample' ? 'Loading…' : 'Load synthetic sample'}
+          </Button>
+        </ButtonGroup>
+      </Stack>
+    </Form>
+  );
+}
+
 function SanitizeCommentTab({ issueKey, onPosted }: { issueKey: string; onPosted: () => void }) {
   const { busy, run } = useMutation();
-  const [raw, setRaw] = useState('');
+  const [seed, setSeed] = useState({ epoch: 0, text: '' });
   const [preview, setPreview] = useState<SanitizeResult | null>(null);
 
-  const previewRedacted = async () => {
-    const out = await run('preview-sanitize', () => call<SanitizeResult>('sanitizeDraft', { text: raw }));
+  const previewRedacted = async (text: string) => {
+    const out = await run('preview-sanitize', () => call<SanitizeResult>('sanitizeDraft', { text }));
     if (out) setPreview(out);
   };
 
   const loadSample = async () => {
     const out = await run('sample', () => call<{ sample: string }>('getSanitizeSample'));
     if (out) {
-      setRaw(out.sample);
+      setSeed((prev) => ({ epoch: prev.epoch + 1, text: out.sample }));
       setPreview(null);
     }
   };
 
-  const postClean = async () => {
+  const postClean = async (text: string) => {
     const out = await run('post-clean', () =>
-      call<{ posted: boolean; findingsScrubbed: number; totalOccurrences: number }>('postSanitizedComment', { text: raw }),
+      call<{ posted: boolean; findingsScrubbed: number; totalOccurrences: number }>('postSanitizedComment', { text }),
     );
     if (!out) return;
     flag(
@@ -721,7 +841,7 @@ function SanitizeCommentTab({ issueKey, onPosted }: { issueKey: string; onPosted
         ? `Scrubbed ${out.totalOccurrences} secret occurrence${out.totalOccurrences === 1 ? '' : 's'} in memory before posting to ${issueKey}.`
         : `Posted to ${issueKey} with zero secrets detected.`,
     );
-    setRaw('');
+    setSeed((prev) => ({ epoch: prev.epoch + 1, text: '' }));
     setPreview(null);
     onPosted();
   };
@@ -734,33 +854,15 @@ function SanitizeCommentTab({ issueKey, onPosted }: { issueKey: string; onPosted
           comment as you, so raw credentials never touch Jira or edit history.
         </Text>
       </SectionMessage>
-      <Stack space="space.075">
-        <Label labelFor="shipgate-issue-sanitize-input">Draft comment</Label>
-        <TextArea
-          id="shipgate-issue-sanitize-input"
-          isMonospaced
-          minimumRows={5}
-          resize="vertical"
-          spellCheck={false}
-          placeholder="Paste a deployment log or stack trace to scrub before commenting…"
-          value={raw}
-          onChange={(e) => {
-            setRaw(inputValue(e));
-            setPreview(null);
-          }}
-        />
-        <ButtonGroup label="Sanitize comment actions">
-          <Button appearance="primary" isDisabled={busy !== null || raw.trim().length === 0} onClick={() => void postClean()}>
-            {busy === 'post-clean' ? 'Posting clean comment…' : `Post clean comment to ${issueKey}`}
-          </Button>
-          <Button isDisabled={busy !== null || raw.trim().length === 0} onClick={() => void previewRedacted()}>
-            {busy === 'preview-sanitize' ? 'Scrubbing…' : 'Preview redacted'}
-          </Button>
-          <Button appearance="subtle" isDisabled={busy !== null} onClick={() => void loadSample()}>
-            {busy === 'sample' ? 'Loading…' : 'Load synthetic sample'}
-          </Button>
-        </ButtonGroup>
-      </Stack>
+      <SanitizeCommentForm
+        key={seed.epoch}
+        issueKey={issueKey}
+        initialText={seed.text}
+        busy={busy}
+        onPostClean={(text) => void postClean(text)}
+        onPreview={(text) => void previewRedacted(text)}
+        onLoadSample={() => void loadSample()}
+      />
       {preview ? (
         <Stack space="space.100">
           {preview.findingsCount === 0 ? (
@@ -789,7 +891,8 @@ function IssuePanel() {
   if (!data) return loading ? <Loading label="Scanning this work item…" /> : <LoadError message={error ?? 'No data'} />;
 
   const openCount = data.findings.filter((f) => f.status === 'OPEN').length;
-  const activeGates = data.gates.filter((g) => g.lifecycle === 'ACTIVE').length;
+  const activeGates = data.gates.filter((g) => g.lifecycle === 'ACTIVE' && g.check.valid).length;
+  const driftedGates = data.gates.filter((g) => g.lifecycle === 'ACTIVE' && !g.check.valid).length;
   const refresh = () => void reload();
 
   const exportAttestation = async () => {
@@ -819,7 +922,7 @@ function IssuePanel() {
       <Tabs id="shipgate-issue-tabs">
         <TabList>
           <Tab>{`Secrets (${openCount} open)`}</Tab>
-          <Tab>{`Release gates (${activeGates} active, ${data.pending.length} waiting)`}</Tab>
+          <Tab>{`Release gates (${activeGates} active${driftedGates > 0 ? `, ${driftedGates} drifted` : ''}, ${data.pending.length} waiting)`}</Tab>
           <Tab>Sanitize &amp; comment</Tab>
           <Tab>Why this score</Tab>
         </TabList>

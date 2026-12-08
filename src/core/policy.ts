@@ -9,6 +9,9 @@ import { DEFAULT_POLICY, type ShipPolicy } from './context-engine';
 export const MIN_SHIP_SCORE_OPTIONS = [60, 70, 80, 90] as const;
 export const DEFAULT_TTL_OPTIONS = [15, 60, 120, 240] as const;
 export const DEFAULT_USES_OPTIONS = [1, 3, 5] as const;
+export const MAX_ALLOWLIST_ENTRIES = 10;
+export const MIN_ALLOWLIST_LENGTH = 4;
+export const MAX_ALLOWLIST_LENGTH = 48;
 
 /** The choices the project page offers. Sent to the UI so it never imports scoring code. */
 export const POLICY_OPTIONS = Object.freeze({
@@ -36,6 +39,8 @@ export interface ProjectPolicy {
   requireSeparateApprover: boolean;
   /** When true, MEDIUM severity secret findings also block shipping (BLOCKED_SECRETS). */
   blockOnMediumSecrets: boolean;
+  /** Safe literal (non-regex) prefixes or internal mock hosts ignored by this project's secret scanner. */
+  allowlist: readonly string[];
 }
 
 /** What is stored at `policy:<PROJECT>`. `updatedBy` is an account ID, so the personal data sweep covers it. */
@@ -53,12 +58,13 @@ export const DEFAULT_PROJECT_POLICY: Readonly<ProjectPolicy> = Object.freeze({
   autoCommentOnLeak: false,
   requireSeparateApprover: false,
   blockOnMediumSecrets: false,
+  allowlist: Object.freeze([]),
 });
 
 const oneOf = <T extends number>(options: readonly T[], value: unknown): value is T =>
   typeof value === 'number' && (options as readonly number[]).includes(value);
 
-const POLICY_FIELDS = [
+const SCALAR_POLICY_FIELDS = [
   'minShipScore',
   'requireRunbook',
   'defaultTtlMinutes',
@@ -67,6 +73,23 @@ const POLICY_FIELDS = [
   'requireSeparateApprover',
   'blockOnMediumSecrets',
 ] as const;
+
+function sanitizeAllowlist(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (trimmed.length < MIN_ALLOWLIST_LENGTH || trimmed.length > MAX_ALLOWLIST_LENGTH) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= MAX_ALLOWLIST_ENTRIES) break;
+  }
+  return out;
+}
 
 /** Strict validation for a save: every required field must be one of the offered values. */
 export function validateProjectPolicy(input: unknown): { ok: true; value: ProjectPolicy } | { ok: false; errors: string[] } {
@@ -85,6 +108,34 @@ export function validateProjectPolicy(input: unknown): { ok: true; value: Projec
   if (source.blockOnMediumSecrets !== undefined && typeof source.blockOnMediumSecrets !== 'boolean') {
     errors.push('blockOnMediumSecrets must be true or false');
   }
+  let allowlist: string[] = [];
+  if (source.allowlist !== undefined) {
+    if (!Array.isArray(source.allowlist)) {
+      errors.push('allowlist must be a list of literal strings');
+    } else {
+      const seen = new Set<string>();
+      for (const raw of source.allowlist) {
+        if (typeof raw !== 'string') {
+          errors.push('allowlist entries must be strings');
+          break;
+        }
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        if (trimmed.length < MIN_ALLOWLIST_LENGTH || trimmed.length > MAX_ALLOWLIST_LENGTH) {
+          errors.push(`allowlist entries must be ${MIN_ALLOWLIST_LENGTH} to ${MAX_ALLOWLIST_LENGTH} characters long`);
+          break;
+        }
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          allowlist.push(trimmed);
+        }
+      }
+      if (allowlist.length > MAX_ALLOWLIST_ENTRIES) {
+        errors.push(`allowlist can hold at most ${MAX_ALLOWLIST_ENTRIES} entries`);
+      }
+    }
+  }
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
@@ -98,6 +149,7 @@ export function validateProjectPolicy(input: unknown): { ok: true; value: Projec
         typeof source.requireSeparateApprover === 'boolean' ? source.requireSeparateApprover : DEFAULT_PROJECT_POLICY.requireSeparateApprover,
       blockOnMediumSecrets:
         typeof source.blockOnMediumSecrets === 'boolean' ? source.blockOnMediumSecrets : DEFAULT_PROJECT_POLICY.blockOnMediumSecrets,
+      allowlist,
     },
   };
 }
@@ -115,6 +167,7 @@ export function normalizeProjectPolicy(stored: unknown): ProjectPolicy {
       typeof source.requireSeparateApprover === 'boolean' ? source.requireSeparateApprover : DEFAULT_PROJECT_POLICY.requireSeparateApprover,
     blockOnMediumSecrets:
       typeof source.blockOnMediumSecrets === 'boolean' ? source.blockOnMediumSecrets : DEFAULT_PROJECT_POLICY.blockOnMediumSecrets,
+    allowlist: sanitizeAllowlist(source.allowlist),
   };
 }
 
@@ -129,8 +182,15 @@ export function toShipPolicy(policy: ProjectPolicy, base: ShipPolicy = DEFAULT_P
 }
 
 const show = (value: boolean | number) => (typeof value === 'boolean' ? (value ? 'on' : 'off') : String(value));
+const allowlistKey = (entries: readonly string[]) => entries.map((e) => e.trim().toLowerCase()).join('|');
 
 /** Human-readable list of changed fields, for the audit trail. Empty when nothing changed. */
 export function policyChanges(before: ProjectPolicy, after: ProjectPolicy): string[] {
-  return POLICY_FIELDS.filter((field) => before[field] !== after[field]).map((field) => `${field} ${show(before[field])} → ${show(after[field])}`);
+  const out = SCALAR_POLICY_FIELDS.filter((field) => before[field] !== after[field]).map(
+    (field) => `${field} ${show(before[field])} → ${show(after[field])}`,
+  );
+  if (allowlistKey(before.allowlist) !== allowlistKey(after.allowlist)) {
+    out.push(`allowlist ${before.allowlist.length} → ${after.allowlist.length} entries`);
+  }
+  return out;
 }

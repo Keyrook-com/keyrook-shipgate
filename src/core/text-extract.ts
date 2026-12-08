@@ -55,7 +55,7 @@ export function adfToText(document: unknown): string {
       parts.push('\n');
     } else if (type === 'inlineCard' || type === 'blockCard' || type === 'embedCard') {
       const url = node.attrs?.url;
-      if (typeof url === 'string') parts.push(url);
+      if (typeof url === 'string') parts.push(` ${url} `);
     }
     if (Array.isArray(node.content)) for (const child of node.content) visit(child, depth + 1);
     if (BLOCK_NODES.has(type)) parts.push('\n');
@@ -96,7 +96,7 @@ export function storageToText(xhtml: string | null | undefined): string {
     cdata.push(body);
     return sentinel(cdata.length - 1);
   });
-  text = text.replace(/<[^>]*?\s(?:href|ri:value)="([^"]*)"[^>]*>/gi, (tag, url: string) => `${tag} ${url} `);
+  text = text.replace(/<[^>]*?\s(?:href|ri:value)=["']([^"']*)["'][^>]*>/gi, (tag, url: string) => `${tag} ${url} `);
   text = text
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:p|div|h[1-6]|li|tr|td|th|pre|blockquote|ac:structured-macro|table)>/gi, '\n')

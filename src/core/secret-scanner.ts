@@ -48,6 +48,8 @@ export interface ScanOptions {
   maxFindings?: number;
   /** Restrict to a subset of detector ids (tests, tuning). */
   detectorIds?: readonly string[];
+  /** Project-configured safe literal substrings/prefixes (case-insensitive, non-regex) to ignore. */
+  allowlist?: readonly string[];
 }
 
 export interface ScanResult {
@@ -120,6 +122,16 @@ export function isPlaceholder(value: string): boolean {
   return lower.length >= 12 && new Set(lower).size <= 4;
 }
 
+/** Safe literal (non-regex) project allowlist check: ignores known internal mock hosts or fixture prefixes. */
+export function isAllowlisted(value: string, allowlist?: readonly string[]): boolean {
+  if (!allowlist || allowlist.length === 0) return false;
+  const lower = value.toLowerCase();
+  return allowlist.some((entry) => {
+    const clean = entry.trim().toLowerCase();
+    return clean.length >= 4 && lower.includes(clean);
+  });
+}
+
 /**
  * Masks a secret: keeps the public prefix, hides the body, and optionally shows
  * the last four characters when the body is long enough that four characters
@@ -149,7 +161,7 @@ function visiblePrefixOf(detector: Detector, secret: string): string {
   return match && match.index === 0 ? match[0] : '';
 }
 
-function collectCandidates(text: string, detectorIds?: readonly string[]): Candidate[] {
+function collectCandidates(text: string, detectorIds?: readonly string[], allowlist?: readonly string[]): Candidate[] {
   const candidates: Candidate[] = [];
   for (const compiled of COMPILED) {
     const { detector, regex } = compiled;
@@ -159,6 +171,7 @@ function collectCandidates(text: string, detectorIds?: readonly string[]): Candi
       const span = match.indices?.[detector.group];
       if (!secret || !span) continue;
       if (isPlaceholder(secret)) continue;
+      if (isAllowlisted(secret, allowlist) || isAllowlisted(match[0], allowlist)) continue;
       const body = secret.slice(visiblePrefixOf(detector, secret).length);
       if (detector.minEntropy !== undefined && shannonEntropy(body) < detector.minEntropy) continue;
       const groups: MatchGroups = Array.from(match);
@@ -189,10 +202,14 @@ function lineAt(text: string, index: number): number {
   return line;
 }
 
-function detectSpans(text: string, detectorIds?: readonly string[]): { candidates: Candidate[]; input: string; truncated: boolean } {
+function detectSpans(
+  text: string,
+  detectorIds?: readonly string[],
+  allowlist?: readonly string[],
+): { candidates: Candidate[]; input: string; truncated: boolean } {
   const truncated = text.length > MAX_SCAN_CHARS;
   const input = truncated ? text.slice(0, MAX_SCAN_CHARS) : text;
-  return { candidates: resolveOverlaps(collectCandidates(input, detectorIds)), input, truncated };
+  return { candidates: resolveOverlaps(collectCandidates(input, detectorIds, allowlist)), input, truncated };
 }
 
 function displayPreview(candidate: Candidate): string {
@@ -203,7 +220,7 @@ function displayPreview(candidate: Candidate): string {
 
 export function scanText(text: string | null | undefined, options: ScanOptions): ScanResult {
   if (!text) return { findings: [], truncated: false, scannedChars: 0 };
-  const { candidates, input, truncated } = detectSpans(text, options.detectorIds);
+  const { candidates, input, truncated } = detectSpans(text, options.detectorIds, options.allowlist);
   const algo: SecretFinding['fingerprintAlgo'] = options.fingerprintKey ? 'hmac-sha256' : 'sha256';
   const byId = new Map<string, SecretFinding>();
 

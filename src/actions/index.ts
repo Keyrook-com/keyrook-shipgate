@@ -134,7 +134,9 @@ export const revokeReleaseGate = (payload: ActionPayload, context: unknown) =>
 
 export const sanitizeBeforePost = (payload: ActionPayload, context: unknown) =>
   run(async () => {
-    const res = await shipgate.sanitizeDraft(payload?.text, caller(payload, context));
+    const issueKey = typeof payload?.context?.jira?.issueKey === 'string' ? payload.context.jira.issueKey : '';
+    const projectKey = issueKey ? issueKey.replace(/-\d+$/, '').toUpperCase() : undefined;
+    const res = await shipgate.sanitizeDraft(payload?.text, caller(payload, context), projectKey);
     return {
       ok: true,
       safeToPost: res.findingsCount === 0,

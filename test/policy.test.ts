@@ -41,6 +41,7 @@ describe('project policy', () => {
       autoCommentOnLeak: false,
       requireSeparateApprover: false,
       blockOnMediumSecrets: false,
+      allowlist: [],
     });
     expect(toShipPolicy(DEFAULT_PROJECT_POLICY)).toEqual(DEFAULT_POLICY);
     expect(normalizeProjectPolicy(undefined)).toEqual(DEFAULT_PROJECT_POLICY);
@@ -95,6 +96,7 @@ describe('project policy', () => {
       autoCommentOnLeak: false,
       requireSeparateApprover: false,
       blockOnMediumSecrets: false,
+      allowlist: [],
     });
     expect(normalizeProjectPolicy({ autoCommentOnLeak: true }).autoCommentOnLeak).toBe(true);
   });
@@ -156,7 +158,7 @@ describe('gate check explanation', () => {
 
 describe('remediation guidance', () => {
   it('gives every detector one concrete, provider-specific step', () => {
-    expect(DETECTORS).toHaveLength(42);
+    expect(DETECTORS).toHaveLength(48);
     for (const detector of DETECTORS) {
       expect(detector.remediation.length, detector.id).toBeGreaterThan(30);
       expect(detector.remediation.length, detector.id).toBeLessThanOrEqual(180);

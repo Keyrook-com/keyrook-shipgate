@@ -108,9 +108,38 @@ export async function searchRecentIssueKeys(principal: Principal, projectKey: st
   return (result.issues ?? []).map((issue) => issue.key).filter((key): key is string => Boolean(key));
 }
 
+/**
+ * Picks a valid non-subtask issue type for `projectKey` using Jira's createmeta
+ * endpoint (covered by `read:jira-work`). Keeps demo seeding working on Scrum,
+ * JSM, custom-template, and non-English Jira sites where "Task" may not exist.
+ */
+export async function pickCreatableIssueType(
+  principal: Principal,
+  projectKey: string,
+): Promise<{ id: string } | { name: string }> {
+  try {
+    const meta = await call<{ issueTypes?: Array<{ id?: string; name?: string; subtask?: boolean }> }>(
+      'jira',
+      principal,
+      'Read createmeta issue types',
+      route`/rest/api/3/issue/createmeta/${projectKey}/issuetypes`,
+    );
+    const types = (meta.issueTypes ?? []).filter((t): t is { id: string; name: string; subtask?: boolean } => Boolean(t.id && t.name && !t.subtask));
+    const preferred = ['task', 'story', 'bug', 'work item'];
+    for (const want of preferred) {
+      const hit = types.find((t) => t.name.toLowerCase() === want);
+      if (hit) return { id: hit.id };
+    }
+    if (types[0]) return { id: types[0].id };
+  } catch {
+    // Fall back to standard Task name when createmeta is unavailable.
+  }
+  return { name: 'Task' };
+}
+
 export async function createIssue(
   principal: Principal,
-  input: { projectKey: string; summary: string; description: unknown; labels: string[]; issueTypeName?: string },
+  input: { projectKey: string; summary: string; description: unknown; labels: string[]; issueTypeName?: string; issueType?: { id: string } | { name: string } },
 ): Promise<{ id: string; key: string }> {
   return call('jira', principal, 'Create issue', route`/rest/api/3/issue`, {
     method: 'POST',
@@ -120,7 +149,7 @@ export async function createIssue(
         summary: input.summary,
         description: input.description,
         labels: input.labels,
-        issuetype: { name: input.issueTypeName ?? 'Task' },
+        issuetype: input.issueType ?? { name: input.issueTypeName ?? 'Task' },
       },
     }),
   });

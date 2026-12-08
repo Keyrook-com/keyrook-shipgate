@@ -5,8 +5,8 @@ compatibility: Needs the Keyrook ShipGate Forge app installed on the Jira site, 
 license: MIT
 metadata:
   product: keyrook-shipgate
-  version: "0.3.0"
-allowed-tools: evaluate-release-readiness scan-issue-and-docs request-release-gate verify-release-gate consume-release-gate revoke-release-gate sanitize-before-post export-release-attestation
+  version: "0.4.0"
+allowed-tools: evaluate-release-readiness scan-issue-and-docs request-release-gate verify-release-gate consume-release-gate revoke-release-gate review-project-release-hygiene sanitize-before-post export-release-attestation
 ---
 
 # ShipGate preflight
@@ -46,7 +46,9 @@ Use `verify-release-gate` when you only want to check a gate without spending a 
 
 Use `scan-issue-and-docs` to rescan a work item (pass `issueKey`) or a single Confluence page (pass `pageId`) for leaked secrets after someone says a value was removed or rotated, without computing a full release verdict.
 
-Use `sanitize-before-post` before posting any build log, stack trace, terminal snippet, or `.env` excerpt into a Jira comment, Jira description, or Confluence page. It scrubs all 42 credential patterns to `[REDACTED:<RULE>]` in memory without storing anything.
+Use `review-project-release-hygiene` (pass `projectKey`) to inspect a project's overall secret hygiene score, riskiest work items, active and pending release gates, and recent tamper-evident audit events before a batch release.
+
+Use `sanitize-before-post` before posting any build log, stack trace, terminal snippet, or `.env` excerpt into a Jira comment, Jira description, or Confluence page. It scrubs all 48 credential patterns to `[REDACTED:<RULE>]` in memory without storing anything.
 
 ## Kill switch
 

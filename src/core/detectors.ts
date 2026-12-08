@@ -83,6 +83,28 @@ function genericAssignmentIsSecret(value: string): boolean {
   return /[0-9]/.test(value) && /[A-Za-z]/.test(value);
 }
 
+function isRealBasicAuth(encoded: string): boolean {
+  try {
+    const decoded = Buffer.from(encoded, 'base64').toString('utf8');
+    const sep = decoded.indexOf(':');
+    if (sep <= 0 || sep === decoded.length - 1) return false;
+    const user = decoded.slice(0, sep);
+    const pass = decoded.slice(sep + 1);
+    if (user.length > 128 || pass.length < 4 || pass.length > 256) return false;
+    if (!/^[\x21-\x7e]+$/.test(user) || !/^[\x20-\x7e]+$/.test(pass)) return false;
+    if (PLACEHOLDER_PASSWORDS.has(pass.toLowerCase())) return false;
+    if (/example|sample|dummy|placeholder|changeme|redacted/i.test(pass)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isRealCurlPassword(password: string): boolean {
+  if (PLACEHOLDER_PASSWORDS.has(password.toLowerCase())) return false;
+  return /[A-Za-z]/.test(password) && /[0-9!@#$%^&*_-]/.test(password);
+}
+
 export const DETECTORS: readonly Detector[] = [
   define({
     id: 'aws-access-key-id',
@@ -461,6 +483,71 @@ export const DETECTORS: readonly Detector[] = [
     flags: 'i',
     minEntropy: 3.4,
     remediation: 'Delete the token in Vercel → Account Settings → Tokens, create a scoped replacement, and check recent deployments.',
+  }),
+  define({
+    id: 'sentry-auth-token',
+    name: 'Sentry auth token',
+    severity: 'HIGH',
+    source: `${L}(sntry[su]_[A-Za-z0-9+/=_-]{40,120})${R}`,
+    prefix: /^sntry[su]_/,
+    minEntropy: 3.0,
+    remediation: 'Revoke the token in Sentry → Settings → Auth Tokens (or Organization Auth Tokens) and issue a least-privilege replacement.',
+  }),
+  define({
+    id: 'resend-api-key',
+    name: 'Resend API key',
+    severity: 'HIGH',
+    source: `${L}(re_[A-Za-z0-9_]{24,64})${R}`,
+    prefix: /^re_/,
+    minEntropy: 3.0,
+    remediation: 'Delete the key in Resend → API Keys and create a domain-scoped replacement.',
+  }),
+  define({
+    id: 'telegram-bot-token',
+    name: 'Telegram bot token',
+    severity: 'HIGH',
+    source: `${L}(\\d{8,10}:AA[A-Za-z0-9_-]{33})${R}`,
+    prefix: /^\d{8,10}:AA/,
+    minEntropy: 3.0,
+    remediation: 'Revoke the token with @BotFather (`/revoke`) in Telegram and update your webhook secret store.',
+  }),
+  define({
+    id: 'http-basic-auth',
+    name: 'HTTP Basic Authorization header',
+    severity: 'CRITICAL',
+    source: `(?:authorization["']?\\s{0,4}[:=]\\s{0,4}["']?Basic\\s{1,4})([A-Za-z0-9+/]{12,200}={0,2})(?![A-Za-z0-9+/=])`,
+    flags: 'i',
+    priority: 20,
+    revealSuffix: false,
+    validate: isRealBasicAuth,
+    preview: () => 'Basic ****',
+    remediation: 'Rotate the password or API token encoded in the Basic Authorization header and never paste raw `curl -H` headers into tickets.',
+  }),
+  define({
+    id: 'curl-basic-auth',
+    name: 'curl inline username and password',
+    severity: 'CRITICAL',
+    source: `\\bcurl\\b[^\\n]{0,200}?(?:--user|-u)\\s{1,4}["']?([^:\\s"'/@]{1,64}):([^\\s"']{6,128})["']?`,
+    flags: 'i',
+    group: 2,
+    priority: 20,
+    revealSuffix: false,
+    validate: isRealCurlPassword,
+    preview: (masked, groups) => `curl -u ${groups[1] ?? ''}:${masked}`,
+    remediation: 'Rotate the password used with `curl -u` and move HTTP credentials into a `.netrc` file or secret manager.',
+  }),
+  define({
+    id: 'http-bearer-token',
+    name: 'HTTP Bearer Authorization token',
+    severity: 'HIGH',
+    source: `(?:authorization["']?\\s{0,4}[:=]\\s{0,4}["']?Bearer\\s{1,4})([A-Za-z0-9._~+/=-]{20,256})(?![A-Za-z0-9._~+/=-])`,
+    flags: 'i',
+    priority: 80,
+    minEntropy: 3.4,
+    revealSuffix: false,
+    validate: genericAssignmentIsSecret,
+    preview: () => 'Bearer ****',
+    remediation: 'Revoke the bearer token at its issuer and scrub `Authorization: Bearer` headers before pasting logs or `curl` commands.',
   }),
   define({
     id: 'generic-secret-assignment',
