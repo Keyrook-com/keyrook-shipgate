@@ -67,7 +67,8 @@ function AutomationForm({ moduleKey, extension }: { moduleKey: ActionKey; extens
   const saved = extension?.data?.inputs ?? {};
   const invalidInputs = extension?.errors?.invalidInputs ?? {};
   const initial = defaultsFor(moduleKey, saved);
-  const { handleSubmit, register, getValues, getFieldId } = useForm<Record<string, string>>({ defaultValues: initial });
+  const { handleSubmit, register, getFieldId } = useForm<Record<string, string>>({ defaultValues: initial });
+  const valuesRef = useRef<Record<string, string>>({ ...initial });
   const [isValidating, setIsValidating] = useState(false);
   const initialized = useRef(false);
 
@@ -88,9 +89,9 @@ function AutomationForm({ moduleKey, extension }: { moduleKey: ActionKey; extens
   }, []);
 
   const pushUpdate = (patch: Record<string, string>) => {
-    const merged: Record<string, string> = { ...getValues(), ...patch };
+    valuesRef.current = { ...valuesRef.current, ...patch };
     const clean: Record<string, string> = {};
-    for (const [k, v] of Object.entries(merged)) {
+    for (const [k, v] of Object.entries(valuesRef.current)) {
       if (typeof v === 'string' && v.trim().length > 0) clean[k] = v;
     }
     void view.submit(clean);
@@ -113,7 +114,7 @@ function AutomationForm({ moduleKey, extension }: { moduleKey: ActionKey; extens
   };
 
   return (
-    <Form onSubmit={handleSubmit((data) => void view.submit(data))}>
+    <Form onSubmit={handleSubmit(() => pushUpdate({}))}>
       <Stack space="space.200">
         {moduleKey === 'sanitize-before-post' ? (
           <Stack space="space.075">

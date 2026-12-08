@@ -1,7 +1,7 @@
 /**
  * Confluence byline popup: a live secret scan of the page being viewed.
  */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import ForgeReconciler, {
   Box,
   Button,
@@ -9,7 +9,6 @@ import ForgeReconciler, {
   Code,
   CodeBlock,
   DynamicTable,
-  Form,
   Inline,
   Label,
   ModalTransition,
@@ -22,7 +21,6 @@ import ForgeReconciler, {
   Text,
   TextArea,
   Tooltip,
-  useForm,
 } from '@forge/react';
 import type { StoredFinding } from '../core/findings';
 import type { SanitizeResult } from '../core/sanitizer';
@@ -36,6 +34,7 @@ import {
   RotationSteps,
   SeverityLozenge,
   call,
+  inputValue,
   relativeTime,
   useMutation,
   useResolverData,
@@ -59,33 +58,38 @@ function PageSanitizeForm({
   onSanitize: (text: string) => void;
   onLoadSample: () => void;
 }) {
-  const { handleSubmit, register, getFieldId } = useForm<{ raw: string }>({ defaultValues: { raw: initialText } });
-  const submit = handleSubmit((values) => {
-    const text = String(values.raw ?? '');
-    if (text.trim().length > 0) onSanitize(text);
-  });
+  const textRef = useRef(initialText);
   return (
-    <Form onSubmit={submit}>
-      <Stack space="space.075">
-        <Label labelFor={getFieldId('raw')}>Draft text</Label>
-        <TextArea
-          {...register('raw')}
-          isMonospaced
-          minimumRows={4}
-          resize="vertical"
-          spellCheck={false}
-          placeholder="Paste a deployment log or .env snippet to scrub before publishing…"
-        />
-        <ButtonGroup label="Confluence sanitizer actions">
-          <Button appearance="primary" spacing="compact" type="submit" isDisabled={busy !== null}>
-            {busy === 'sanitize' ? 'Scrubbing…' : 'Sanitize text'}
-          </Button>
-          <Button appearance="subtle" spacing="compact" isDisabled={busy !== null} onClick={onLoadSample}>
-            {busy === 'sample' ? 'Loading…' : 'Load sample'}
-          </Button>
-        </ButtonGroup>
-      </Stack>
-    </Form>
+    <Stack space="space.075">
+      <Label labelFor="shipgate-page-sanitize-input">Draft text</Label>
+      <TextArea
+        id="shipgate-page-sanitize-input"
+        isMonospaced
+        minimumRows={4}
+        resize="vertical"
+        spellCheck={false}
+        defaultValue={initialText}
+        placeholder="Paste a deployment log or .env snippet to scrub before publishing…"
+        onChange={(e) => {
+          textRef.current = inputValue(e);
+        }}
+      />
+      <ButtonGroup label="Confluence sanitizer actions">
+        <Button
+          appearance="primary"
+          spacing="compact"
+          isDisabled={busy !== null}
+          onClick={() => {
+            if (textRef.current.trim().length > 0) onSanitize(textRef.current);
+          }}
+        >
+          {busy === 'sanitize' ? 'Scrubbing…' : 'Sanitize text'}
+        </Button>
+        <Button appearance="subtle" spacing="compact" isDisabled={busy !== null} onClick={onLoadSample}>
+          {busy === 'sample' ? 'Loading…' : 'Load sample'}
+        </Button>
+      </ButtonGroup>
+    </Stack>
   );
 }
 

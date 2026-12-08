@@ -2,7 +2,7 @@
  * Jira issue panel: Ship Confidence, leaked secrets on the work item and its
  * linked docs, and the human side of release gates (approve, revoke).
  */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import ForgeReconciler, {
   Box,
   Button,
@@ -10,7 +10,6 @@ import ForgeReconciler, {
   Code,
   CodeBlock,
   DynamicTable,
-  Form,
   Heading,
   Inline,
   Label,
@@ -35,7 +34,6 @@ import ForgeReconciler, {
   Textfield,
   Tooltip,
   User,
-  useForm,
   xcss,
 } from '@forge/react';
 import type { ReleaseAttestation } from '../core/attestation';
@@ -349,27 +347,30 @@ function GateCheckModal({ result, onClose }: { result: Inspection; onClose: () =
 }
 
 function ReceiptVerifyForm({ busy, onVerify }: { busy: string | null; onVerify: (receipt: string) => void }) {
-  const { handleSubmit, register, getFieldId } = useForm<{ receipt: string }>({ defaultValues: { receipt: '' } });
-  const submit = handleSubmit((values) => {
-    const trimmed = String(values.receipt ?? '').trim();
-    if (trimmed.length > 0) onVerify(trimmed);
-  });
+  const receiptRef = useRef('');
   return (
-    <Form onSubmit={submit}>
-      <Inline space="space.100" alignBlock="end">
-        <Box xcss={receiptField}>
-          <Textfield
-            {...register('receipt')}
-            id={getFieldId('receipt')}
-            aria-label="Gate receipt"
-            placeholder="sg1.…"
-          />
-        </Box>
-        <Button type="submit" isDisabled={busy !== null}>
-          {busy === 'check:receipt' ? 'Verifying…' : 'Verify receipt'}
-        </Button>
-      </Inline>
-    </Form>
+    <Inline space="space.100" alignBlock="end">
+      <Box xcss={receiptField}>
+        <Textfield
+          id="shipgate-receipt"
+          aria-label="Gate receipt"
+          placeholder="sg1.…"
+          defaultValue=""
+          onChange={(e) => {
+            receiptRef.current = inputValue(e);
+          }}
+        />
+      </Box>
+      <Button
+        isDisabled={busy !== null}
+        onClick={() => {
+          const trimmed = receiptRef.current.trim();
+          if (trimmed.length > 0) onVerify(trimmed);
+        }}
+      >
+        {busy === 'check:receipt' ? 'Verifying…' : 'Verify receipt'}
+      </Button>
+    </Inline>
   );
 }
 
@@ -772,42 +773,45 @@ function SanitizeCommentForm({
   onPreview: (text: string) => void;
   onLoadSample: () => void;
 }) {
-  const { handleSubmit, register, getValues, getFieldId } = useForm<{ raw: string }>({ defaultValues: { raw: initialText } });
-  const submit = handleSubmit((values) => {
-    const text = String(values.raw ?? '');
-    if (text.trim().length > 0) onPostClean(text);
-  });
+  const textRef = useRef(initialText);
   return (
-    <Form onSubmit={submit}>
-      <Stack space="space.075">
-        <Label labelFor={getFieldId('raw')}>Draft comment</Label>
-        <TextArea
-          {...register('raw')}
-          isMonospaced
-          minimumRows={5}
-          resize="vertical"
-          spellCheck={false}
-          placeholder="Paste a deployment log or stack trace to scrub before commenting…"
-        />
-        <ButtonGroup label="Sanitize comment actions">
-          <Button appearance="primary" type="submit" isDisabled={busy !== null}>
-            {busy === 'post-clean' ? 'Posting clean comment…' : `Post clean comment to ${issueKey}`}
-          </Button>
-          <Button
-            isDisabled={busy !== null}
-            onClick={() => {
-              const text = String(getValues('raw') ?? '');
-              if (text.trim().length > 0) onPreview(text);
-            }}
-          >
-            {busy === 'preview-sanitize' ? 'Scrubbing…' : 'Preview redacted'}
-          </Button>
-          <Button appearance="subtle" isDisabled={busy !== null} onClick={onLoadSample}>
-            {busy === 'sample' ? 'Loading…' : 'Load synthetic sample'}
-          </Button>
-        </ButtonGroup>
-      </Stack>
-    </Form>
+    <Stack space="space.075">
+      <Label labelFor="shipgate-issue-sanitize-input">Draft comment</Label>
+      <TextArea
+        id="shipgate-issue-sanitize-input"
+        isMonospaced
+        minimumRows={5}
+        resize="vertical"
+        spellCheck={false}
+        placeholder="Paste a deployment log or stack trace to scrub before commenting…"
+        defaultValue={initialText}
+        onChange={(e) => {
+          textRef.current = inputValue(e);
+        }}
+      />
+      <ButtonGroup label="Sanitize comment actions">
+        <Button
+          appearance="primary"
+          isDisabled={busy !== null}
+          onClick={() => {
+            if (textRef.current.trim().length > 0) onPostClean(textRef.current);
+          }}
+        >
+          {busy === 'post-clean' ? 'Posting clean comment…' : `Post clean comment to ${issueKey}`}
+        </Button>
+        <Button
+          isDisabled={busy !== null}
+          onClick={() => {
+            if (textRef.current.trim().length > 0) onPreview(textRef.current);
+          }}
+        >
+          {busy === 'preview-sanitize' ? 'Scrubbing…' : 'Preview redacted'}
+        </Button>
+        <Button appearance="subtle" isDisabled={busy !== null} onClick={onLoadSample}>
+          {busy === 'sample' ? 'Loading…' : 'Load synthetic sample'}
+        </Button>
+      </ButtonGroup>
+    </Stack>
   );
 }
 

@@ -2,7 +2,7 @@
  * Jira project page: the project's secret hygiene, release gates and the
  * tamper-evident audit trail, plus a one-click backfill scan and demo seed.
  */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ForgeReconciler, {
   BarChart,
   Box,
@@ -11,7 +11,6 @@ import ForgeReconciler, {
   Code,
   CodeBlock,
   DynamicTable,
-  Form,
   Heading,
   Inline,
   Label,
@@ -37,7 +36,6 @@ import ForgeReconciler, {
   TextArea,
   Toggle,
   Tooltip,
-  useForm,
   xcss,
 } from '@forge/react';
 import type { ReleaseAttestation } from '../core/attestation';
@@ -60,6 +58,7 @@ import {
   VerdictLozenge,
   call,
   flag,
+  inputValue,
   messageOf,
   relativeTime,
   scopeLabel,
@@ -216,9 +215,7 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
     allowlist: [...data.policy.allowlist],
   });
   const [allowlistEdited, setAllowlistEdited] = useState(false);
-  const { register, getValues, getFieldId } = useForm<{ allowlistText: string }>({
-    defaultValues: { allowlistText: data.policy.allowlist.join(', ') },
-  });
+  const allowlistRef = useRef(data.policy.allowlist.join(', '));
   const scoreOptions = numberOptions(data.policyOptions.minShipScore);
   const ttlOptions = numberOptions(data.policyOptions.defaultTtlMinutes, ' minutes');
   const usesOptions = numberOptions(data.policyOptions.defaultMaxUses);
@@ -234,15 +231,13 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
     draft.blockOnMediumSecrets !== data.policy.blockOnMediumSecrets;
 
   const save = async () => {
-    const allowlist = parseAllowlistText(String(getValues('allowlistText') ?? ''));
+    const allowlist = parseAllowlistText(allowlistRef.current);
     const result = await run('save-policy', () => call<{ changed: boolean }>('saveProjectPolicy', { policy: { ...draft, allowlist } }), 'Policy saved');
     if (result) {
       setAllowlistEdited(false);
       onSaved();
     }
   };
-
-  const allowlistReg = register('allowlistText');
 
   return (
     <Stack space="space.250">
@@ -336,19 +331,20 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
         </Stack>
       </Inline>
       <PolicyField
-        id={getFieldId('allowlistText')}
+        id="policy-allowlist"
         label="Safe literal allowlist (optional, non-regex)"
         help="Comma- or newline-separated literal prefixes or internal mock hosts to ignore (4–48 chars each, max 10 entries, e.g. staging.mock.internal, TEST_DUMMY_). Matched as plain case-insensitive substrings (zero regex / zero ReDoS) and audited on every change."
       >
         <TextArea
-          {...allowlistReg}
+          id="policy-allowlist"
           isDisabled={readOnly}
           isMonospaced
           minimumRows={2}
+          defaultValue={data.policy.allowlist.join(', ')}
           placeholder="staging.mock.internal, TEST_DUMMY_"
           onChange={(e) => {
-            allowlistReg.onChange(e);
-            setAllowlistEdited(true);
+            allowlistRef.current = inputValue(e);
+            if (!allowlistEdited) setAllowlistEdited(true);
           }}
         />
       </PolicyField>
@@ -396,36 +392,40 @@ function ProjectSanitizeForm({
   onLoadSample: () => void;
   onClear: () => void;
 }) {
-  const { handleSubmit, register, getFieldId } = useForm<{ raw: string }>({ defaultValues: { raw: initialText } });
-  const submit = handleSubmit((values) => {
-    const text = String(values.raw ?? '');
-    if (text.trim().length > 0) onSanitize(text);
-  });
+  const textRef = useRef(initialText);
   return (
-    <Form onSubmit={submit}>
-      <Stack space="space.100">
-        <Label labelFor={getFieldId('raw')}>Draft text to sanitize</Label>
-        <TextArea
-          {...register('raw')}
-          isMonospaced
-          minimumRows={6}
-          resize="vertical"
-          spellCheck={false}
-          placeholder="Paste a deployment log, stack trace, or config snippet here…"
-        />
-        <ButtonGroup label="Sanitizer actions">
-          <Button appearance="primary" type="submit" isDisabled={busy !== null}>
-            {busy === 'sanitize' ? 'Sanitizing…' : 'Sanitize text'}
-          </Button>
-          <Button appearance="subtle" isDisabled={busy !== null} onClick={onLoadSample}>
-            {busy === 'sample' ? 'Loading…' : 'Load synthetic sample'}
-          </Button>
-          <Button appearance="subtle" isDisabled={busy !== null || (!initialText && !hasResult)} onClick={onClear}>
-            Clear
-          </Button>
-        </ButtonGroup>
-      </Stack>
-    </Form>
+    <Stack space="space.100">
+      <Label labelFor="shipgate-sanitize-input">Draft text to sanitize</Label>
+      <TextArea
+        id="shipgate-sanitize-input"
+        isMonospaced
+        minimumRows={6}
+        resize="vertical"
+        spellCheck={false}
+        defaultValue={initialText}
+        placeholder="Paste a deployment log, stack trace, or config snippet here…"
+        onChange={(e) => {
+          textRef.current = inputValue(e);
+        }}
+      />
+      <ButtonGroup label="Sanitizer actions">
+        <Button
+          appearance="primary"
+          isDisabled={busy !== null}
+          onClick={() => {
+            if (textRef.current.trim().length > 0) onSanitize(textRef.current);
+          }}
+        >
+          {busy === 'sanitize' ? 'Sanitizing…' : 'Sanitize text'}
+        </Button>
+        <Button appearance="subtle" isDisabled={busy !== null} onClick={onLoadSample}>
+          {busy === 'sample' ? 'Loading…' : 'Load synthetic sample'}
+        </Button>
+        <Button appearance="subtle" isDisabled={busy !== null || (!initialText && !hasResult)} onClick={onClear}>
+          Clear
+        </Button>
+      </ButtonGroup>
+    </Stack>
   );
 }
 
