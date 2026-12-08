@@ -99,6 +99,10 @@ The verdict follows fixed rules, in order: any open critical or high secret give
 
 ![Native Jira workflow validator blocking transition with leaked secrets](docs/images/workflow-blocked.png)
 
+- **Native Jira Automation (`automation:actionProvider`):** four `ShipGate:` actions with an interactive UI Kit 2 configuration form and typed Smart Values (`{{fetchedShipgateReadiness.verdict}}`, `{{fetchedShipgateReadiness.shipConfidence}}`, `{{fetchedShipgateReadiness.openSecrets}}`, `{{fetchedShipgateSanitized.sanitizedText}}`) so release teams can branch, notify, or block downstream automation rules natively.
+
+![Native Jira Automation ShipGate action exposing typed fetchedShipgateReadiness Smart Values](docs/images/jira-automation.png)
+
 - **Cryptographic context binding and live drift detection:** approval signs the gate's claims with HMAC-SHA256, including a hash of the live risk context. Click **Check** on any gate, or paste a receipt (`sg1....`), to watch all six verification steps run in order (signature, revocation, binding, expiry, uses, risk context). Paste a new secret after approval and the gate immediately fails closed with `DRIFT_DETECTED`.
 
 ![Live 6-step gate verification failing closed with DRIFT_DETECTED](docs/images/drift-detected.png)
@@ -122,7 +126,7 @@ Click **Export attestation** on a work item, **Export compliance report** in the
 | Jira Dashboards | `jira:dashboardGadget` | **ShipGate: Secret & Release Hygiene** gadget with project selector, live hygiene score, open secrets by severity, active/pending gates, top 3 riskiest items, audit chain verification badge, and JQL links. |
 | Jira JQL search | `jira:entityProperty` | Zero-secret issue property (`shipgate-readiness`) indexed into JQL: `shipgateVerdict`, `shipgateScore`, `shipgateOpenSecrets`, `shipgateActiveGates`. |
 | Jira workflow transitions | `jira:workflowValidator` | Two native transition validators (**ShipGate: Block Exposed Secrets** across Jira + linked Confluence pages, and **ShipGate: Require Ship Ready & Approved Gate**) enforcing policy inside Jira workflows, fail-closed. |
-| Jira Automation | `automation:actionProvider` | Four native Jira Automation actions (`ShipGate: Evaluate release readiness`, `ShipGate: Scan work item and linked docs`, `ShipGate: Sanitize text before posting`, `ShipGate: Export release attestation`) with an interactive UI Kit 2 config form and typed Smart Values (`verdict`, `shipConfidence`, `openSecrets`, `sanitizedText`). |
+| Jira Automation | `automation:actionProvider` | Four native Jira Automation actions (`ShipGate: Evaluate release readiness`, `ShipGate: Scan for leaked secrets`, `ShipGate: Sanitize text before posting`, `ShipGate: Export release attestation`) with an interactive UI Kit 2 config form and typed Smart Values (`{{fetchedShipgateReadiness.*}}`, `{{fetchedShipgateSanitized.*}}`). |
 | Confluence page (byline) | `confluence:contentBylineItem` + `dynamicProperties` | Dynamic page header badge (`ShipGate: N secrets` or `ShipGate: Clean`) plus popup with **Mark rotated**, **Dismiss**, rotation steps, and an inline **Sanitize draft** tab. |
 | Confluence page (macro) | `macro` (`render: native`, `config: true`) | Dual-mode **ShipGate: Release Readiness** macro embedded inside Confluence runbooks, release notes, or space homepages: pass a work item key (`PLAT-33510`) for a live release readiness card or a project key (`PLAT`) for a live project hygiene dashboard. |
 | Rovo | `rovo:agent` **ShipGate Guardian** + `rovo:skill` **shipgate-preflight** + 9 `action`s | "Is this work item safe to ship right now?" The agent evaluates live context, scrubs drafts, exports attestations, requests gates, and never approves one. |

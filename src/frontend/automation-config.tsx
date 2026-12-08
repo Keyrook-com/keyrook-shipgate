@@ -127,7 +127,7 @@ function AutomationForm({ moduleKey, extension }: { moduleKey: ActionKey; extens
             {errorText(invalidInputs.text) ? <ErrorMessage>{errorText(invalidInputs.text)}</ErrorMessage> : null}
             <HelperMessage>
               Scrubs all 42 credential patterns in memory without storing raw secrets. Downstream smart values:{' '}
-              {'{{getShipgateSanitized.safeToPost}}'}, {'{{getShipgateSanitized.sanitizedText}}'}.
+              {'{{fetchedShipgateSanitized.safeToPost}}'}, {'{{fetchedShipgateSanitized.sanitizedText}}'}.
             </HelperMessage>
           </Stack>
         ) : (
@@ -159,10 +159,10 @@ function AutomationForm({ moduleKey, extension }: { moduleKey: ActionKey; extens
 
         {moduleKey === 'evaluate-release-readiness' ? (
           <Text size="small" color="color.text.subtlest">
-            Outputs smart values: <Code>{'{{getShipgateReadiness.verdict}}'}</Code>,{' '}
-            <Code>{'{{getShipgateReadiness.shipConfidence}}'}</Code>,{' '}
-            <Code>{'{{getShipgateReadiness.openSecrets}}'}</Code>,{' '}
-            <Code>{'{{getShipgateReadiness.activeGates}}'}</Code>.
+            Outputs smart values: <Code>{'{{fetchedShipgateReadiness.verdict}}'}</Code>,{' '}
+            <Code>{'{{fetchedShipgateReadiness.shipConfidence}}'}</Code>,{' '}
+            <Code>{'{{fetchedShipgateReadiness.openSecrets}}'}</Code>,{' '}
+            <Code>{'{{fetchedShipgateReadiness.activeGates}}'}</Code>.
           </Text>
         ) : null}
       </Stack>
