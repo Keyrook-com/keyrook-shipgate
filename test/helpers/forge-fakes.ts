@@ -54,7 +54,9 @@ class FakeSite {
   issues = new Map<string, FakeIssue>();
   comments = new Map<string, Array<{ id: string; body: unknown }>>();
   remoteLinks = new Map<string, unknown[]>();
+  issueProperties = new Map<string, Record<string, unknown>>();
   pages = new Map<string, FakePage>();
+  projects: Array<{ key: string; name: string }> = [{ key: 'SHIP', name: 'ShipGate Test' }];
   canApprove = true;
   twg = { fail: false, owners: {} as Record<string, string[]>, pullRequests: 0, deniedCalls: 0 };
   calls: RecordedCall[] = [];
@@ -64,11 +66,17 @@ class FakeSite {
     this.issues.clear();
     this.comments.clear();
     this.remoteLinks.clear();
+    this.issueProperties.clear();
     this.pages.clear();
+    this.projects = [{ key: 'SHIP', name: 'ShipGate Test' }];
     this.canApprove = true;
     this.twg = { fail: false, owners: {}, pullRequests: 0, deniedCalls: 0 };
     this.calls = [];
     this.nextId = 10_000;
+  }
+
+  getIssueProperty(issueKey: string, propertyKey = 'shipgate-readiness'): Record<string, unknown> | undefined {
+    return this.issueProperties.get(`${issueKey}:${propertyKey}`);
   }
 
   addIssue(partial: Partial<FakeIssue> & { key: string }): FakeIssue {
@@ -134,12 +142,15 @@ class FakeSite {
     this.calls.push({ principal, product: 'jira', method, path });
     const url = new URL(path, 'https://site.test');
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent); // rest api 3 ...
-    const [, , , resource, key, sub] = parts;
+    const [, , , resource, key, sub, propKey] = parts;
 
     if (resource === 'mypermissions') {
       return response(200, {
         permissions: { ADMINISTER_PROJECTS: { havePermission: this.canApprove }, ADMINISTER: { havePermission: false } },
       });
+    }
+    if (resource === 'project' && key === 'search' && method === 'GET') {
+      return response(200, { values: this.projects });
     }
     if (resource === 'search' && key === 'jql') {
       const project = /project = "([^"]+)"/.exec(url.searchParams.get('jql') ?? '')?.[1];
@@ -171,6 +182,10 @@ class FakeSite {
       return response(201, {});
     }
     if (sub === 'remotelink') return response(200, this.remoteLinks.get(issue.key) ?? []);
+    if (sub === 'properties' && propKey && method === 'PUT') {
+      this.issueProperties.set(`${issue.key}:${propKey}`, JSON.parse(init?.body ?? '{}') as Record<string, unknown>);
+      return response(200, {});
+    }
     return response(404);
   }
 

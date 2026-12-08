@@ -22,7 +22,7 @@ claude mcp add --transport http shipgate https://mcp.atlassian.com/forge/<APP_ID
 
 Then run `/mcp` inside Claude Code and finish the OAuth consent. You pick the site and approve the scopes there.
 
-**Cursor / Kiro / other MCP clients** (not tested yet): add a remote (streamable HTTP) MCP server with the same URL, then complete the OAuth flow.
+**Cursor / Kiro / other MCP clients:** add a remote Streamable HTTP MCP server with the same URL, then complete the Atlassian OAuth 2.1 flow (verified end to end with Claude Code).
 
 Tool names can carry an environment suffix, for example `evaluate-release-readiness_development` for a development install. Match tools by their base name.
 

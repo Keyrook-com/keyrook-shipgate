@@ -5,8 +5,8 @@ compatibility: Needs the Keyrook ShipGate Forge app installed on the Jira site, 
 license: MIT
 metadata:
   product: keyrook-shipgate
-  version: "0.2.0"
-allowed-tools: evaluate-release-readiness scan-issue-and-docs request-release-gate verify-release-gate consume-release-gate revoke-release-gate
+  version: "0.3.0"
+allowed-tools: evaluate-release-readiness scan-issue-and-docs request-release-gate verify-release-gate consume-release-gate revoke-release-gate sanitize-before-post export-release-attestation
 ---
 
 # ShipGate preflight
@@ -40,11 +40,13 @@ Run this skill **before** any irreversible shipping action:
    - Proceed **only** if `allowed` is `true`.
    - If the verdict is `DRIFT_DETECTED`, the context changed after approval (a new secret or blocker). Go back to step 2.
    - `EXPIRED`, `EXHAUSTED`, `REVOKED` and `INVALID_SIGNATURE` all mean **stop** and ask for a new approval.
-5. **Report**: tell the user the gate id, the scope and the uses left, so the run stays auditable.
+5. **Report & attest**: tell the user the gate id, the scope and the uses left, so the run stays auditable. When opening a pull request or writing release notes, call `export-release-attestation` with `issueKey` and embed the returned Markdown attestation (contains only masked previews and SHA-256 chain hashes, never raw secrets).
 
 Use `verify-release-gate` when you only want to check a gate without spending a use, for example when planning.
 
 Use `scan-issue-and-docs` to rescan a work item (pass `issueKey`) or a single Confluence page (pass `pageId`) for leaked secrets after someone says a value was removed or rotated, without computing a full release verdict.
+
+Use `sanitize-before-post` before posting any build log, stack trace, terminal snippet, or `.env` excerpt into a Jira comment, Jira description, or Confluence page. It scrubs all 32 credential patterns to `[REDACTED:<RULE>]` in memory without storing anything.
 
 ## Kill switch
 

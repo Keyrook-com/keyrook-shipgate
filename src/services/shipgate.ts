@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { cloudIdFrom, confluencePageAri, jiraIssueAri, projectKeyOf } from '../core/ari';
 import { buildIssueAttestation, buildProjectAttestation, type ReleaseAttestation } from '../core/attestation';
 import { verifyAuditChain } from '../core/audit';
-import { assessRelease, computeContextHash, type OpenFinding, type ShipAssessment } from '../core/context-engine';
+import { assessRelease, computeContextHash, type OpenFinding, type ShipAssessment, type Verdict } from '../core/context-engine';
 import {
   EMPTY_SIGNALS,
   applyConfluencePageMetadata,
@@ -53,6 +53,7 @@ import * as store from './storage';
 
 export const ALERT_LABEL = 'shipgate-secret-alert';
 export const DEMO_LABEL = 'shipgate-demo';
+export const READINESS_PROPERTY_KEY = 'shipgate-readiness';
 const MAX_LINKED_DOCS = 5;
 const MAX_REASON_LENGTH = 500;
 const PROJECT_KEY = /^[A-Z][A-Z0-9_]{1,19}$/;
@@ -368,6 +369,7 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
     })
     .sort((a, b) => b.issuedAt - a.issuedAt);
 
+  const activeValidGates = gateViews.filter((g) => g.check.valid).length;
   const assessment = assessRelease({
     issueKey: issue.key,
     issueStatusCategory: parseIssueStatusCategory(issue),
@@ -375,9 +377,11 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
     openFindings: open,
     signals: context.signals,
     twgStatus: context.twgStatus,
-    hasActiveApproval: gateViews.some((g) => g.check.valid),
+    hasActiveApproval: activeValidGates > 0,
     now,
   }, toShipPolicy(policy));
+
+  await syncIssueProperty(issue.key, assessment, open.length, activeValidGates, now);
 
   return {
     issue: {
@@ -493,6 +497,16 @@ export async function approveGate(input: unknown, caller: Caller, now = Date.now
       score: evaluation.assessment.score,
     },
   });
+  const activeCount = evaluation.gates.filter((g) => g.check.valid).length + 1;
+  const postScore = Math.min(100, evaluation.assessment.score + (evaluation.gates.some((g) => g.check.valid) ? 0 : 10));
+  const postVerdict: Verdict = postScore >= evaluation.policy.minShipScore ? 'SHIP_READY' : 'NEEDS_SIGNOFF';
+  await syncIssueProperty(
+    issueKey,
+    { ...evaluation.assessment, score: postScore, verdict: postVerdict },
+    openFindings(evaluation.findings).length,
+    activeCount,
+    now,
+  );
   return { gate: toGateView(gate, now), receipt: encodeReceipt(gate) };
 }
 
@@ -537,10 +551,12 @@ export async function checkGate(input: unknown, caller: Caller, options: { consu
     if (claimed) {
       await store.saveGate(gate);
       check = { ...check, remainingUses: gate.claims.maxUses - gate.usesConsumed };
+      if (check.remainingUses === 0) await syncIssuePropertyFromStored(issueKey, now);
     } else {
       gate = { ...gate, usesConsumed: gate.claims.maxUses };
       await store.saveGate(gate);
       check = verifyGate(gate, verifyOptions);
+      await syncIssuePropertyFromStored(issueKey, now);
     }
   }
 
@@ -584,6 +600,7 @@ export async function revokeGate(input: unknown, caller: Caller, now = Date.now(
     gateId: gate.claims.gateId,
     detail: { reason: revoked.revocation?.reason ?? '', via: caller.via },
   });
+  await syncIssuePropertyFromStored(gate.claims.issueKey, now);
   return { gate: toGateView(revoked, now), alreadyRevoked: false };
 }
 
@@ -725,6 +742,7 @@ export async function markFindingRotated(input: unknown, caller: Caller, now = D
     await store.savePageScan({ ...page, findings: result.findings });
   }
   await store.recordAudit(projectKeyOf(issueKey), { at: now, type: 'SECRET_ROTATED', actor: caller.accountId, issueKey, detail: { findingId } });
+  await syncIssuePropertyFromStored(issueKey, now);
   return { rotated: true };
 }
 
@@ -794,6 +812,7 @@ export async function scanProject(projectKey: string, caller: Caller, now = Date
         scannedIssues += 1;
         newFindings += result.newFindings.length;
         if (result.newFindings.length > 0) await flagIssue(result, caller.accountId, now);
+        await syncIssuePropertyFromScan(result, now);
       }
     }),
   );
@@ -864,7 +883,8 @@ export async function validateWorkflowTransition(
 
     const evaluation = await evaluate(issueKeyInput, caller, now);
     if (evaluation.assessment.verdict === 'SHIP_READY') return { result: true };
-    const reason = evaluation.assessment.reasons[0] ?? 'Release gate approval is required.';
+    const rawReason = evaluation.assessment.reasons[0] ?? 'Release gate approval is required.';
+    const reason = /[.!?]$/.test(rawReason) ? rawReason : `${rawReason}.`;
     return {
       result: false,
       errorMessage: `ShipGate blocked this transition (${evaluation.assessment.score}/100, ${evaluation.assessment.verdict}): ${reason} Open the ShipGate panel to resolve.`,
@@ -929,12 +949,101 @@ export async function projectAttestation(projectKey: string, caller: Caller, now
   });
 }
 
+/** Lists Jira projects visible to the signed-in user for the dashboard gadget picker. */
+export async function listAccessibleProjects(caller: Caller): Promise<Array<{ key: string; name: string }>> {
+  requireUser(caller);
+  const projects = await atl.listProjects('user').catch(() => []);
+  return projects.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Compact project hygiene summary for the Jira dashboard gadget. */
+export async function dashboardGadgetSummary(projectKeyInput: unknown, caller: Caller, now = Date.now()) {
+  const projectKey = requireProjectKey(typeof projectKeyInput === 'string' ? projectKeyInput.trim().toUpperCase() : '');
+  const overview = await projectOverview(projectKey, caller, now);
+  return {
+    projectKey: overview.summary.projectKey,
+    hygieneScore: overview.summary.hygieneScore,
+    issuesScanned: overview.summary.issuesScanned,
+    issuesWithOpenFindings: overview.summary.issuesWithOpenFindings,
+    openFindings: overview.summary.openFindings,
+    rotatedFindings: overview.summary.rotatedFindings,
+    gates: overview.summary.gates,
+    auditChainOk: overview.auditChain.ok,
+    auditCount: overview.audit.length,
+    riskiestIssues: overview.summary.riskiestIssues.slice(0, 3),
+    updatedAt: now,
+  };
+}
+
+export interface IssueReadinessProperty {
+  verdict: Verdict;
+  score: number;
+  openSecrets: number;
+  activeGates: number;
+  updatedAt: string;
+}
+
+/** Syncs zero-secret, JQL-indexed readiness metadata onto a Jira work item entity property. */
+async function syncIssueProperty(
+  issueKey: string,
+  assessment: Pick<ShipAssessment, 'verdict' | 'score'>,
+  openSecrets: number,
+  activeGates: number,
+  now: number,
+): Promise<void> {
+  const prop: IssueReadinessProperty = {
+    verdict: assessment.verdict,
+    score: assessment.score,
+    openSecrets,
+    activeGates,
+    updatedAt: new Date(now).toISOString(),
+  };
+  await atl.setIssueProperty('app', issueKey, READINESS_PROPERTY_KEY, prop).catch(() => undefined);
+}
+
+/** Lightweight entity-property sync for background triggers and batch scans (no extra Confluence/TWG calls). */
+async function syncIssuePropertyFromScan(scan: IssueScan, now: number): Promise<void> {
+  const open = openFindings(scan.record.findings);
+  const openRefs: OpenFinding[] = open.map((f) => ({ id: f.id, ruleId: f.ruleId, severity: f.severity, location: f.location }));
+  const blockers = parseJiraIssueLinks(scan.issue);
+  const unresolved = blockers.filter((b) => b.statusCategory !== 'done').map((b) => b.key);
+  const contextHash = computeContextHash({ issueKey: scan.record.issueKey, openFindings: openRefs, unresolvedBlockerKeys: unresolved });
+  const [gates, policy, gateKey] = await Promise.all([
+    store.listGates(`${scan.record.issueKey}:`),
+    projectPolicy(scan.record.projectKey),
+    store.derivedKey('gate-signing'),
+  ]);
+  const activeValidGates = gates.filter((g) => verifyGate(g, { key: gateKey, now, currentContextHash: contextHash }).valid).length;
+  const assessment = assessRelease(
+    {
+      issueKey: scan.record.issueKey,
+      issueStatusCategory: parseIssueStatusCategory(scan.issue),
+      assigneeAccountId: parseIssueAssignee(scan.issue),
+      openFindings: openRefs,
+      signals: { ...EMPTY_SIGNALS, blockers },
+      twgStatus: 'unavailable',
+      hasActiveApproval: activeValidGates > 0,
+      now,
+    },
+    toShipPolicy(policy),
+  );
+  await syncIssueProperty(scan.record.issueKey, assessment, open.length, activeValidGates, now);
+}
+
+/** Refreshes the JQL entity property from stored scan + gate state (no extra Confluence or TWG calls). */
+async function syncIssuePropertyFromStored(issueKey: string, now: number): Promise<void> {
+  const [issue, record] = await Promise.all([atl.getIssue('app', issueKey).catch(() => null), store.getIssueScan(issueKey)]);
+  if (!issue || !record) return;
+  await syncIssuePropertyFromScan({ issue, record, newFindings: [] }, now);
+}
+
 // ─────────────────────────────── Triggers ───────────────────────────────
 
 export async function handleIssueEvent(issueKey: unknown, now = Date.now()): Promise<{ newFindings: number }> {
   const caller: Caller = { accountId: 'trigger', principal: 'app', via: 'trigger' };
   const scan = await scanIssue(issueKey, caller, now);
   if (scan.newFindings.length > 0) await flagIssue(scan, 'trigger', now);
+  await syncIssuePropertyFromScan(scan, now);
   return { newFindings: scan.newFindings.length };
 }
 
@@ -993,6 +1102,7 @@ export async function seedDemoIssue(projectKey: string, caller: Caller, now = Da
     .catch(() => undefined);
   const scan = await scanIssue(created.key, caller, now);
   if (scan.newFindings.length > 0) await flagIssue(scan, caller.accountId, now);
+  await syncIssuePropertyFromScan(scan, now);
   return { issueKey: created.key, findings: scan.newFindings.length };
 }
 

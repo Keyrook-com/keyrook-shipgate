@@ -39,11 +39,14 @@ modules:
         - Use verify-release-gate to check a gate. Use consume-release-gate only when the user confirms they are shipping right now.
         - Use revoke-release-gate only when the user asks to revoke a gate or reports an incident. Ask for a short reason.
         - For project-wide questions (hygiene, active gates, audit trail), call review-project-release-hygiene.
+        - When asked to clean or scrub a log, stack trace, or config snippet before posting to Jira or Confluence, call sanitize-before-post.
+        - When asked for a release attestation, PR check summary, or compliance report, call export-release-attestation.
         - If an action returns ok=false, explain its message plainly and suggest the fix.
         - Keep answers short and scannable. Use bullets for findings and blockers.
       conversationStarters:
         - Is this work item safe to ship right now?
         - Scan this work item and its linked Confluence pages for leaked secrets
+        - Export a release attestation for this work item
         - Show active release gates and the audit trail for this project
       actions:
         - evaluate-release-readiness
@@ -53,6 +56,8 @@ modules:
         - consume-release-gate
         - revoke-release-gate
         - review-project-release-hygiene
+        - sanitize-before-post
+        - export-release-attestation
       skills:
         - shipgate-preflight
 
@@ -68,6 +73,8 @@ modules:
           - verify-release-gate
           - consume-release-gate
           - revoke-release-gate
+          - sanitize-before-post
+          - export-release-attestation
 
   rovo:mcp:
     - key: shipgate-mcp
@@ -80,6 +87,8 @@ modules:
         - consume-release-gate
         - revoke-release-gate
         - review-project-release-hygiene
+        - sanitize-before-post
+        - export-release-attestation
 
   action:
     - key: evaluate-release-readiness
@@ -229,6 +238,37 @@ modules:
           type: string
           required: false
           description: Jira project key such as SHIP. Defaults to the project of the work item in view.
+    - key: sanitize-before-post
+      name: Sanitize text before posting
+      function: sanitize-action-fn
+      actionVerb: GET
+      description: >-
+        Scrubs exposed credentials from a draft log, stack trace, or config snippet in memory and returns redacted
+        text safe to paste into Jira or Confluence. Nothing is stored.
+      inputs:
+        text:
+          title: Draft text
+          type: string
+          required: true
+          description: Log, stack trace, or config snippet to scrub before posting to Jira or Confluence.
+    - key: export-release-attestation
+      name: Export release attestation
+      function: attest-action-fn
+      actionVerb: GET
+      description: >-
+        Builds a copy-ready Markdown and JSON release attestation for a Jira work item or compliance snapshot for a
+        project, with Ship Confidence, masked findings, gate status and SHA-256 audit chain head.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: Jira work item key such as SHIP-42. Defaults to the work item in view.
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key such as SHIP for a project-wide compliance snapshot when no work item key is given.
 
   jira:issuePanel:
     - key: shipgate-issue-panel
@@ -269,6 +309,37 @@ modules:
       description: Blocks Jira workflow transitions when the work item has open high or critical exposed credentials that have not been rotated.
       function: wf-secret-block-fn
 
+  jira:entityProperty:
+    - key: shipgate-readiness-index
+      entityType: issue
+      propertyKey: shipgate-readiness
+      values:
+        - path: verdict
+          type: string
+          searchAlias: shipgateVerdict
+        - path: score
+          type: number
+          searchAlias: shipgateScore
+        - path: openSecrets
+          type: number
+          searchAlias: shipgateOpenSecrets
+        - path: activeGates
+          type: number
+          searchAlias: shipgateActiveGates
+
+  jira:dashboardGadget:
+    - key: shipgate-dashboard-gadget
+      title: "ShipGate: Secret & Release Hygiene"
+      description: Live project secret hygiene score, exposed credentials by severity, active and pending release gates, and audit chain status.
+      thumbnail: resource:icons;shipgate.svg
+      resource: dashboard-gadget
+      render: native
+      resolver:
+        function: resolver
+      edit:
+        resource: dashboard-gadget
+        render: native
+
   trigger:
     - key: jira-issue-secret-scan
       function: issue-trigger-fn
@@ -308,6 +379,10 @@ modules:
       handler: index.revokeReleaseGate
     - key: hygiene-fn
       handler: index.reviewProjectHygiene
+    - key: sanitize-action-fn
+      handler: index.sanitizeBeforePost
+    - key: attest-action-fn
+      handler: index.exportReleaseAttestation
     - key: issue-trigger-fn
       handler: index.onJiraIssueEvent
     - key: page-trigger-fn
@@ -327,6 +402,8 @@ resources:
     path: src/frontend/project-page.tsx
   - key: page-byline
     path: src/frontend/page-byline.tsx
+  - key: dashboard-gadget
+    path: src/frontend/dashboard-gadget.tsx
   - key: icons
     path: static/icons
 

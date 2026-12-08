@@ -131,3 +131,39 @@ export const revokeReleaseGate = (payload: ActionPayload, context: unknown) =>
     const result = await shipgate.revokeGate({ ...gateInput(payload), reason: payload?.reason }, caller(payload, context));
     return { ok: true, revoked: true, alreadyRevoked: result.alreadyRevoked, gate: result.gate };
   });
+
+export const sanitizeBeforePost = (payload: ActionPayload, context: unknown) =>
+  run(async () => {
+    const res = await shipgate.sanitizeDraft(payload?.text, caller(payload, context));
+    return {
+      ok: true,
+      safeToPost: res.findingsCount === 0,
+      findingsCount: res.findingsCount,
+      totalOccurrences: res.totalOccurrences,
+      sanitizedText: res.sanitizedText,
+      findings: res.findings.map((f) => ({
+        rule: f.ruleName,
+        ruleId: f.ruleId,
+        severity: f.severity,
+        maskedPreview: f.maskedPreview,
+        line: f.line,
+        occurrences: f.occurrences,
+        howToFix: f.remediation,
+      })),
+      truncated: res.truncated,
+      note: 'Processed in memory only; nothing was stored in Forge or written to Jira.',
+    };
+  });
+
+export const exportReleaseAttestation = (payload: ActionPayload, context: unknown) =>
+  run(async () => {
+    const who = caller(payload, context);
+    const issueKey = issueKeyFrom(payload);
+    const projectKey = typeof payload?.projectKey === 'string' ? payload.projectKey.trim().toUpperCase() : '';
+    if (!issueKey && projectKey) {
+      const att = await shipgate.projectAttestation(projectKey, who);
+      return { ok: true, scope: 'project' as const, projectKey, ...att };
+    }
+    const att = await shipgate.issueAttestation(issueKey, who);
+    return { ok: true, scope: 'issue' as const, issueKey: String(issueKey ?? ''), ...att };
+  });

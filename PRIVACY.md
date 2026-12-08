@@ -1,6 +1,6 @@
 # Keyrook ShipGate privacy policy
 
-_Last updated: December 7, 2026_
+_Last updated: December 8, 2026_
 
 This policy explains what data the Keyrook ShipGate app ("ShipGate", "the app") processes and stores when it is installed on an Atlassian Cloud site. It is provided by Keyrook (BRICK IT ALL LLC) ("Keyrook", "we", "us").
 
@@ -19,9 +19,10 @@ To scan for secrets and calculate release readiness, ShipGate reads the followin
 - Jira work items: summary, description, comments, status, assignee, project, and links to other work items and to Confluence pages.
 - Confluence pages: title and content of pages that are scanned or linked from a work item.
 - Teamwork Graph: owners of linked Confluence pages, and pull requests linked to a work item.
+- Your accessible Jira projects list, when configuring the ShipGate dashboard gadget.
 - Your project permissions, to check whether you may approve a release gate.
 
-ShipGate processes this content in memory while the scan, evaluation, workflow validation, or pre-paste sanitization runs. Text submitted to the **Pre-paste sanitizer** is scrubbed in memory only and is never stored or logged. ShipGate does not keep copies of raw content, except for the items listed in the next section.
+ShipGate processes this content in memory while the scan, evaluation, workflow validation, or pre-paste sanitization runs. Text submitted to the **Pre-paste sanitizer** tab or the `sanitize-before-post` Rovo/MCP action is scrubbed in memory only and is never stored or logged. ShipGate does not keep copies of raw content, except for the items listed in the next section.
 
 ## What ShipGate stores
 
@@ -46,6 +47,7 @@ Free-text fields that people type, such as a revocation or denial reason, are pa
 ## What ShipGate changes on your site
 
 - It adds the label `shipgate-secret-alert` to a work item that has an open high-severity finding.
+- It writes a zero-secret issue property (`shipgate-readiness`) containing only the release verdict, numeric Ship Confidence score, open secret count, active gate count, and last-evaluated timestamp so Jira JQL can filter work items by release readiness. No raw secrets, masked previews, or account IDs are written to issue properties.
 - If a project admin explicitly enables **Auto-comment alert on new leaks** in the project's **Policy** tab (off by default), ShipGate posts one redacted Jira comment with masked previews and rotation steps when a new high or critical secret is detected. Raw secret values are never written to comments.
 - If an admin attaches a ShipGate workflow validator to a Jira workflow transition, Jira calls ShipGate to allow or block that transition according to project policy.
 - When a user clicks **Create demo work item**, it creates one work item that contains synthetic, never-issued credentials.
@@ -58,7 +60,7 @@ All stored data stays in Forge hosted storage. Atlassian states that this data "
 
 ## Who can see it
 
-- **Users of your site.** People who can open the ShipGate panel, project page or Confluence byline see the findings, scores, gates and audit trail for content they can access.
+- **Users of your site.** People who can open the ShipGate panel, project page, Jira dashboard gadget, or Confluence byline see the findings, scores, gates and audit trail for content they can access.
 - **AI agents.** Rovo agents and MCP clients that a user connects to ShipGate act with that user's permissions. They receive the same masked results. They can request a release gate but cannot approve one. An external MCP client, such as a coding assistant, is governed by its own provider's terms and privacy policy.
 - **Atlassian.** Once every 7 days, ShipGate sends Atlassian's personal data reporting API the account IDs it stores and when it first stored each one, as Atlassian requires (see below). It sends nothing else.
 - **Keyrook.** We operate no servers and do not receive a copy of your data. If your site admin allows log access or analytics access for the app in Atlassian Administration, Atlassian may make Forge logs and app analytics available to us. ShipGate's own log lines contain short operational messages and counts only, never work item content, secrets or account IDs. Your admin can turn these options off at any time.

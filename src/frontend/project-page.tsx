@@ -10,7 +10,6 @@ import ForgeReconciler, {
   ButtonGroup,
   Code,
   CodeBlock,
-  DonutChart,
   DynamicTable,
   Heading,
   Inline,
@@ -23,6 +22,7 @@ import ForgeReconciler, {
   ModalHeader,
   ModalTitle,
   ModalTransition,
+  PieChart,
   ProgressBar,
   SectionMessage,
   SectionMessageAction,
@@ -414,6 +414,8 @@ const MCP_TOOLS: ReadonlyArray<{ name: string; does: string; access: keyof typeo
   { name: 'consume-release-gate', does: 'Uses one allowed deploy or merge, only when the gate verifies', access: 'use' },
   { name: 'revoke-release-gate', does: 'Revokes a gate at once; allowed for its approver or a project admin', access: 'revoke' },
   { name: 'review-project-release-hygiene', does: 'Project hygiene, active gates, pending requests and recent audit events', access: 'read' },
+  { name: 'sanitize-before-post', does: 'Scrubs leaked credentials from logs or snippets in memory before posting to Jira or Confluence; stores nothing', access: 'read' },
+  { name: 'export-release-attestation', does: 'Builds a copy-ready Markdown + JSON release attestation for a work item or compliance snapshot for a project', access: 'read' },
 ];
 
 function McpTab() {
@@ -450,7 +452,7 @@ function McpTab() {
       </Stack>
 
       <Stack space="space.100">
-        <Heading size="small">Seven tools, one trust boundary</Heading>
+        <Heading size="small">Nine tools, one trust boundary</Heading>
         <DynamicTable
           head={{
             cells: [
@@ -692,12 +694,14 @@ function ProjectPage() {
           ) : null}
           {chartData.length > 0 ? (
             <Box xcss={chartCard}>
-              <DonutChart
+              <PieChart
                 title="Open secrets by severity"
+                subtitle="Exposed credentials awaiting rotation"
                 data={chartData}
                 colorAccessor="severity"
                 valueAccessor="count"
                 labelAccessor="severity"
+                showMarkLabels
                 height={260}
               />
             </Box>
@@ -718,28 +722,52 @@ function ProjectPage() {
 
         <TabPanel>
           <Box paddingBlock="space.150">
-            <DynamicTable
-              head={{
-                cells: [
-                  { key: 'issue', content: 'Work item' },
-                  { key: 'summary', content: 'Summary' },
-                  { key: 'critical', content: 'Critical' },
-                  { key: 'high', content: 'High' },
-                  { key: 'medium', content: 'Medium' },
-                ],
-              }}
-              rows={summary.riskiestIssues.map((i) => ({
-                key: i.issueKey,
-                cells: [
-                  { key: 'issue', content: <IssueLink issueKey={i.issueKey} /> },
-                  { key: 'summary', content: i.summary },
-                  { key: 'critical', content: String(i.open.CRITICAL) },
-                  { key: 'high', content: String(i.open.HIGH) },
-                  { key: 'medium', content: String(i.open.MEDIUM) },
-                ],
-              }))}
-              emptyView={<Text>No work item has open secrets.</Text>}
-            />
+            <Stack space="space.150">
+              <Inline space="space.150" alignBlock="center" shouldWrap>
+                <Text size="small" weight="bold">
+                  Quick JQL filters:
+                </Text>
+                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND issue.shipgateVerdict = "BLOCKED_SECRETS"`)}`}>
+                  Blocked by secrets
+                </Link>
+                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND issue.shipgateVerdict = "NEEDS_SIGNOFF"`)}`}>
+                  Needs sign-off
+                </Link>
+                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND issue.shipgateVerdict = "SHIP_READY"`)}`}>
+                  Ship ready
+                </Link>
+                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND issue.shipgateOpenSecrets > 0`)}`}>
+                  Open secrets &gt; 0
+                </Link>
+              </Inline>
+              <DynamicTable
+                head={{
+                  cells: [
+                    { key: 'issue', content: 'Work item' },
+                    { key: 'summary', content: 'Summary' },
+                    { key: 'critical', content: 'Critical' },
+                    { key: 'high', content: 'High' },
+                    { key: 'medium', content: 'Medium' },
+                  ],
+                }}
+                rows={summary.riskiestIssues.map((i) => ({
+                  key: i.issueKey,
+                  cells: [
+                    { key: 'issue', content: <IssueLink issueKey={i.issueKey} /> },
+                    { key: 'summary', content: i.summary },
+                    { key: 'critical', content: String(i.open.CRITICAL) },
+                    { key: 'high', content: String(i.open.HIGH) },
+                    { key: 'medium', content: String(i.open.MEDIUM) },
+                  ],
+                }))}
+                emptyView={<Text>No work item has open secrets.</Text>}
+              />
+              <Text size="small" color="color.text.subtlest">
+                Search across Jira using <Code>issue.shipgateVerdict</Code>, <Code>issue.shipgateScore</Code>,{' '}
+                <Code>issue.shipgateOpenSecrets</Code>, and <Code>issue.shipgateActiveGates</Code>, or pin the ShipGate: Secret &amp; Release
+                Hygiene gadget to any Jira Dashboard.
+              </Text>
+            </Stack>
           </Box>
         </TabPanel>
 

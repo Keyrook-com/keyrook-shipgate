@@ -91,6 +91,10 @@ define('saveProjectPolicy', (payload, context) => shipgate.saveProjectPolicy(pro
 define('sanitizeDraft', (payload, context) => shipgate.sanitizeDraft(payload.text, caller(context)));
 define('getSanitizeSample', (_payload, context) => shipgate.sampleSanitizeDraft(caller(context)));
 
+// Jira dashboard gadget
+define('listProjects', (_payload, context) => shipgate.listAccessibleProjects(caller(context)));
+define('getGadgetOverview', (payload, context) => shipgate.dashboardGadgetSummary(payload.projectKey, caller(context)));
+
 // Confluence byline
 define('getPageState', async (_payload, context) => {
   const scan = await shipgate.scanPage(pageIdOf(context), caller(context));

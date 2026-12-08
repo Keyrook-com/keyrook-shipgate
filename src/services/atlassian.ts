@@ -126,6 +126,27 @@ export async function addIssueComment(principal: Principal, issueKey: string, bo
   });
 }
 
+/** Writes an indexed Jira issue entity property (used for JQL search: issue.shipgateVerdict, etc.). */
+export async function setIssueProperty(principal: Principal, issueKey: string, propertyKey: string, value: unknown): Promise<void> {
+  await call('jira', principal, 'Set issue property', route`/rest/api/3/issue/${issueKey}/properties/${propertyKey}`, {
+    method: 'PUT',
+    body: JSON.stringify(value),
+  });
+}
+
+/** Lists Jira projects visible to the signed-in user (for the dashboard gadget configuration picker). */
+export async function listProjects(principal: Principal): Promise<Array<{ key: string; name: string }>> {
+  const result = await call<{ values?: Array<{ key?: string; name?: string }> }>(
+    'jira',
+    principal,
+    'List projects',
+    route`/rest/api/3/project/search?maxResults=50`,
+  );
+  return (result.values ?? [])
+    .filter((p): p is { key: string; name: string } => typeof p.key === 'string' && typeof p.name === 'string')
+    .map((p) => ({ key: p.key, name: p.name }));
+}
+
 /** True when the current user is a project admin or Jira admin (allowed to approve/revoke gates). */
 export async function currentUserCanApprove(projectKey: string): Promise<boolean> {
   const result = await call<{ permissions?: Record<string, { havePermission?: boolean }> }>(

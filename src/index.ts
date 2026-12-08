@@ -12,4 +12,6 @@ export {
   consumeReleaseGate,
   revokeReleaseGate,
   reviewProjectHygiene,
+  sanitizeBeforePost,
+  exportReleaseAttestation,
 } from './actions';
