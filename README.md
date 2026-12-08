@@ -87,6 +87,8 @@ The verdict follows fixed rules, in order: any open critical or high secret give
 - **Per-project enterprise policy:** in the project page's **Policy** tab, project admins configure the minimum Ship Confidence (60, 70, 80 or 90), whether a linked runbook is required, whether ShipGate auto-comments a redacted alert on new leaks, default gate lifetime and uses, **Require separate approver (four-eyes)** to prevent self-approval, and **Block shipping on Medium secrets** for strict teams. Every change is audited.
 - **Teamwork Graph enrichment with graceful degradation:** ShipGate queries Teamwork Graph for Confluence page owners (`confluencePageOwners`) and linked pull requests (`jiraWorkItemLinkedExternalPullRequests`). When the graph is unavailable on a fresh or restricted site, ShipGate degrades transparently to Jira and Confluence REST data and labels the data source next to the score.
 
+![Live Teamwork Graph Confluence runbook owner resolution and right-sidebar issue context](docs/images/twg-issue-context.png)
+
 ### Human-approved release gates and native workflow enforcement
 
 - **Scoped, time-boxed, use-limited:** a gate covers one work item, one scope (`staging-deploy`, `prod-release` or `agent-pr-merge`), a lifetime of 5-1440 minutes, and 1-10 atomic uses.
