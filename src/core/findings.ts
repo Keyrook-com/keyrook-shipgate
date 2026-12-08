@@ -5,7 +5,7 @@
  */
 import type { SecretFinding } from './secret-scanner';
 
-export type FindingStatus = 'OPEN' | 'ROTATED';
+export type FindingStatus = 'OPEN' | 'ROTATED' | 'DISMISSED';
 
 /** The step that follows every detector's provider-specific remediation. */
 export const ROTATE_STEP = 'After rotating, mark the finding rotated in ShipGate and remove the value from the ticket or page history.';
@@ -18,6 +18,9 @@ export interface StoredFinding extends SecretFinding {
   presentInText: boolean;
   rotatedAt?: number;
   rotatedBy?: string;
+  dismissedAt?: number;
+  dismissedBy?: string;
+  dismissReason?: string;
 }
 
 export interface MergeResult {
@@ -75,9 +78,25 @@ export function markRotated(
 ): { findings: StoredFinding[]; changed: boolean } {
   let changed = false;
   const next = findings.map((f) => {
-    if (f.id !== findingId || f.status === 'ROTATED') return f;
+    if (f.id !== findingId || f.status !== 'OPEN') return f;
     changed = true;
     return { ...f, status: 'ROTATED' as const, rotatedAt: now, rotatedBy: by };
+  });
+  return { findings: next, changed };
+}
+
+export function markDismissed(
+  findings: readonly StoredFinding[],
+  findingId: string,
+  by: string,
+  reason: string,
+  now: number,
+): { findings: StoredFinding[]; changed: boolean } {
+  let changed = false;
+  const next = findings.map((f) => {
+    if (f.id !== findingId || f.status !== 'OPEN') return f;
+    changed = true;
+    return { ...f, status: 'DISMISSED' as const, dismissedAt: now, dismissedBy: by, dismissReason: reason };
   });
   return { findings: next, changed };
 }
@@ -87,11 +106,12 @@ export function openFindings<T extends Pick<StoredFinding, 'status'>>(findings: 
 }
 
 const SEVERITY_ORDER = { CRITICAL: 0, HIGH: 1, MEDIUM: 2 } as const;
+const STATUS_ORDER: Record<FindingStatus, number> = { OPEN: 0, ROTATED: 1, DISMISSED: 2 };
 
 function sortFindings(findings: StoredFinding[]): StoredFinding[] {
   return findings.sort(
     (a, b) =>
-      Number(a.status === 'ROTATED') - Number(b.status === 'ROTATED') ||
+      STATUS_ORDER[a.status] - STATUS_ORDER[b.status] ||
       SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
       a.firstSeenAt - b.firstSeenAt ||
       a.id.localeCompare(b.id),

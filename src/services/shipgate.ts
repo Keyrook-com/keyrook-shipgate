@@ -24,7 +24,7 @@ import {
   type TwgStatus,
 } from '../core/context-parsers';
 import { remediationFor } from '../core/detectors';
-import { locationRef, markRotated, mergeFindings, openFindings, type StoredFinding } from '../core/findings';
+import { locationRef, markDismissed, markRotated, mergeFindings, openFindings, type StoredFinding } from '../core/findings';
 import {
   VERDICT_EXPLANATIONS,
   VERDICT_MESSAGES,
@@ -382,6 +382,7 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
   }, toShipPolicy(policy));
 
   await syncIssueProperty(issue.key, assessment, open.length, activeValidGates, now);
+  await syncAlertLabel(issue, open, policy);
 
   return {
     issue: {
@@ -409,6 +410,26 @@ export async function issuePanelState(issueKeyInput: unknown, caller: Caller, no
   const evaluation = await evaluate(issueKeyInput, caller, now);
   const canApprove = await atl.currentUserCanApprove(evaluation.issue.projectKey).catch(() => false);
   return { ...evaluation, canApprove, viewerAccountId: caller.accountId };
+}
+
+/** Compact live release-readiness summary for the always-visible Jira right sidebar (`jira:issueContext`). */
+export async function issueContextSummary(issueKeyInput: unknown, caller: Caller, now = Date.now()) {
+  const evaluation = await evaluate(issueKeyInput, caller, now);
+  const blockingSevs = toShipPolicy(evaluation.policy).blockingSeverities;
+  const open = openFindings(evaluation.findings);
+  return {
+    issueKey: evaluation.issue.key,
+    score: evaluation.assessment.score,
+    verdict: evaluation.assessment.verdict,
+    minShipScore: evaluation.policy.minShipScore,
+    openSecrets: open.length,
+    blockingSecrets: open.filter((f) => blockingSevs.includes(f.severity)).length,
+    unresolvedBlockers: evaluation.assessment.counts.unresolvedBlockers,
+    activeGates: evaluation.gates.filter((g) => g.check.valid).length,
+    pendingGates: evaluation.pending.length,
+    reason: evaluation.assessment.reasons[0] ?? '',
+    evaluatedAt: evaluation.evaluatedAt,
+  };
 }
 
 export async function requestGate(input: unknown, caller: Caller, now = Date.now()) {
@@ -465,6 +486,20 @@ export async function approveGate(input: unknown, caller: Caller, now = Date.now
     throw new ShipGateError('FORBIDDEN', 'Only project or Jira administrators can approve release gates');
   }
   const evaluation = await evaluate(issueKey, caller, now);
+  if (evaluation.policy.requireSeparateApprover) {
+    if (pending && pending.requestedBy === caller.accountId) {
+      throw new ShipGateError(
+        'FORBIDDEN',
+        'This project policy requires a different project administrator to approve a gate you requested (four-eyes principle)',
+      );
+    }
+    if (!pending && evaluation.issue.assigneeAccountId === caller.accountId) {
+      throw new ShipGateError(
+        'FORBIDDEN',
+        'This project policy does not allow the assignee to self-approve a release gate; request a gate for another admin to approve (four-eyes principle)',
+      );
+    }
+  }
   const verdict = evaluation.assessment.verdict;
   if (verdict === 'BLOCKED_SECRETS' || verdict === 'BLOCKED_DEPENDENCY') {
     throw new ShipGateError('BLOCKED', `Cannot approve while the work item is ${verdict}: ${evaluation.assessment.reasons[0] ?? ''}`);
@@ -746,6 +781,98 @@ export async function markFindingRotated(input: unknown, caller: Caller, now = D
   return { rotated: true };
 }
 
+/**
+ * Dismisses an open finding as a false positive (for example, a synthetic test
+ * fixture) with a mandatory audited reason. High and critical Jira findings
+ * require a project administrator to dismiss.
+ */
+export async function dismissFinding(input: unknown, caller: Caller, now = Date.now()) {
+  requireUser(caller);
+  const source = (input ?? {}) as Record<string, unknown>;
+  const findingId = typeof source.findingId === 'string' ? source.findingId : '';
+  if (!findingId) throw new ShipGateError('INVALID_INPUT', 'findingId is required');
+  const rawReason = typeof source.reason === 'string' ? source.reason.trim() : '';
+  if (!rawReason) throw new ShipGateError('INVALID_INPUT', 'A short reason is required to dismiss a finding');
+  const reason = cleanReason(rawReason);
+
+  if (typeof source.pageId === 'string') {
+    const pageId = source.pageId;
+    await guarded(() => atl.getConfluencePage('user', pageId), `Page ${pageId} was not found or you cannot see it`);
+    const record = await store.getPageScan(pageId);
+    const result = markDismissed(record?.findings ?? [], findingId, caller.accountId, reason, now);
+    if (!record || !result.changed) throw new ShipGateError('NOT_FOUND', 'Open finding not found on this page');
+    await store.savePageScan({ ...record, findings: result.findings });
+    await store.recordAudit(CONFLUENCE_AUDIT_SCOPE, {
+      at: now,
+      type: 'SECRET_DISMISSED',
+      actor: caller.accountId,
+      detail: { pageId, findingId, reason },
+    });
+    return { dismissed: true, reason };
+  }
+
+  const issueKey = requireIssueKey(source.issueKey);
+  const projectKey = projectKeyOf(issueKey);
+  await guarded(() => atl.getIssue('user', issueKey), `Work item ${issueKey} was not found or you cannot see it`);
+  const record = await store.getIssueScan(issueKey);
+
+  const checkAdminForSeverity = async (severity: StoredFinding['severity']) => {
+    if (severity === 'CRITICAL' || severity === 'HIGH') {
+      if (!(await atl.currentUserCanApprove(projectKey).catch(() => false))) {
+        throw new ShipGateError('FORBIDDEN', 'Only project or Jira administrators can dismiss high or critical findings as false positives');
+      }
+    }
+  };
+
+  const issueMatch = record?.findings.find((f) => f.id === findingId);
+  if (record && issueMatch) {
+    await checkAdminForSeverity(issueMatch.severity);
+    const result = markDismissed(record.findings, findingId, caller.accountId, reason, now);
+    if (!result.changed) throw new ShipGateError('CONFLICT', 'Finding is already resolved');
+    await store.saveIssueScan({ ...record, findings: result.findings });
+  } else {
+    const pageId = typeof source.locationRef === 'string' ? source.locationRef : '';
+    const page = pageId ? await store.getPageScan(pageId) : undefined;
+    const pageMatch = page?.findings.find((f) => f.id === findingId);
+    if (!page || !pageMatch) throw new ShipGateError('NOT_FOUND', 'Open finding not found');
+    await checkAdminForSeverity(pageMatch.severity);
+    const result = markDismissed(page.findings, findingId, caller.accountId, reason, now);
+    if (!result.changed) throw new ShipGateError('CONFLICT', 'Finding is already resolved');
+    await store.savePageScan({ ...page, findings: result.findings });
+  }
+  await store.recordAudit(projectKey, { at: now, type: 'SECRET_DISMISSED', actor: caller.accountId, issueKey, detail: { findingId, reason } });
+  await syncIssuePropertyFromStored(issueKey, now);
+  return { dismissed: true, reason };
+}
+
+/** Scrubs secrets from a draft in memory and posts the clean, redacted text as a Jira comment as the signed-in user. */
+export async function postSanitizedComment(input: unknown, caller: Caller, now = Date.now()) {
+  requireUser(caller);
+  const source = (input ?? {}) as Record<string, unknown>;
+  const issueKey = requireIssueKey(source.issueKey);
+  if (typeof source.text !== 'string' || source.text.trim().length === 0) {
+    throw new ShipGateError('INVALID_INPUT', 'Comment text is required');
+  }
+  await guarded(() => atl.getIssue('user', issueKey), `Work item ${issueKey} was not found or you cannot see it`);
+  const sanitized = sanitizeDraftText(source.text);
+  const lines = sanitized.sanitizedText.split(/\r?\n/);
+  await guarded(() => atl.addIssueComment('user', issueKey, adfParagraphs(...lines)), `Could not post comment to ${issueKey}`);
+  await store.recordAudit(projectKeyOf(issueKey), {
+    at: now,
+    type: 'SANITIZED_COMMENT_POSTED',
+    actor: caller.accountId,
+    issueKey,
+    detail: { findingsScrubbed: sanitized.findingsCount, occurrencesScrubbed: sanitized.totalOccurrences, via: caller.via },
+  });
+  return {
+    posted: true,
+    issueKey,
+    findingsScrubbed: sanitized.findingsCount,
+    totalOccurrences: sanitized.totalOccurrences,
+    sanitizedText: sanitized.sanitizedText,
+  };
+}
+
 // ─────────────────────────── Project views ───────────────────────────
 
 export async function projectOverview(projectKey: string, caller: Caller, now = Date.now()) {
@@ -755,7 +882,7 @@ export async function projectOverview(projectKey: string, caller: Caller, now = 
     store.listIssueScans(projectKey),
     store.listGates(`${projectKey}-`),
     store.listPending(`${projectKey}-`),
-    store.listAudit(projectKey, 25),
+    store.listAudit(projectKey, 100),
     store.getProjectPolicy(projectKey),
   ]);
   const summary: ProjectSummary = summarizeProject(projectKey, scans, gates, pending, now);
@@ -821,23 +948,22 @@ export async function scanProject(projectKey: string, caller: Caller, now = Date
 
 /** Adds the alert label, optional redacted warning comment, and an audit event for new findings on an issue. */
 async function flagIssue(scan: IssueScan, actor: string, now: number): Promise<void> {
-  if (!(scan.issue.fields.labels ?? []).includes(ALERT_LABEL)) {
+  const policy = await projectPolicy(scan.record.projectKey);
+  const blockingSevs = toShipPolicy(policy).blockingSeverities;
+  const blockingNew = scan.newFindings.filter((f) => blockingSevs.includes(f.severity));
+  if (blockingNew.length > 0 && !(scan.issue.fields.labels ?? []).includes(ALERT_LABEL)) {
     await atl.addIssueLabel(scan.record.issueKey, ALERT_LABEL).catch(() => undefined);
   }
-  const highOrCritical = scan.newFindings.filter((f) => f.severity === 'CRITICAL' || f.severity === 'HIGH');
-  if (highOrCritical.length > 0) {
-    const policy = await projectPolicy(scan.record.projectKey);
-    if (policy.autoCommentOnLeak) {
-      const lines = [
-        `Keyrook ShipGate detected ${highOrCritical.length} newly exposed ${highOrCritical.length === 1 ? 'credential' : 'credentials'} on ${scan.record.issueKey}:`,
-        ...highOrCritical.slice(0, 5).map((f) => {
-          const rem = withCurrentRemediation(f).remediation;
-          return `• [${f.severity}] ${f.ruleName} (${f.maskedPreview}): ${rem ?? 'Rotate this credential at its issuer.'}`;
-        }),
-        'Deleting text from Jira does not un-leak a secret. Rotate the credential at its issuer, then click Mark rotated in the ShipGate panel.',
-      ];
-      await atl.addIssueComment('app', scan.record.issueKey, adfParagraphs(...lines)).catch(() => undefined);
-    }
+  if (blockingNew.length > 0 && policy.autoCommentOnLeak) {
+    const lines = [
+      `Keyrook ShipGate detected ${blockingNew.length} newly exposed ${blockingNew.length === 1 ? 'credential' : 'credentials'} on ${scan.record.issueKey}:`,
+      ...blockingNew.slice(0, 5).map((f) => {
+        const rem = withCurrentRemediation(f).remediation;
+        return `• [${f.severity}] ${f.ruleName} (${f.maskedPreview}): ${rem ?? 'Rotate this credential at its issuer.'}`;
+      }),
+      'Deleting text from Jira does not un-leak a secret. Rotate the credential at its issuer, then click Mark rotated in the ShipGate panel.',
+    ];
+    await atl.addIssueComment('app', scan.record.issueKey, adfParagraphs(...lines)).catch(() => undefined);
   }
   await store.recordAudit(scan.record.projectKey, {
     at: now,
@@ -850,6 +976,17 @@ async function flagIssue(scan: IssueScan, actor: string, now: number): Promise<v
       highestSeverity: scan.newFindings[0]?.severity ?? null,
     },
   });
+}
+
+/** Removes the shipgate-secret-alert label automatically once all blocking secrets on the work item are rotated or dismissed. */
+async function syncAlertLabel(issue: atl.JiraIssue, open: readonly Pick<OpenFinding, 'severity'>[], policy: ProjectPolicy): Promise<void> {
+  const labels = issue.fields.labels ?? [];
+  if (!labels.includes(ALERT_LABEL)) return;
+  const blockingSevs = toShipPolicy(policy).blockingSeverities;
+  const hasBlocking = open.some((f) => blockingSevs.includes(f.severity));
+  if (!hasBlocking) {
+    await atl.removeIssueLabel(issue.key, ALERT_LABEL).catch(() => undefined);
+  }
 }
 
 // ───────────────────── Workflow validators & tools ──────────────────────
@@ -872,12 +1009,15 @@ export async function validateWorkflowTransition(
   try {
     if (mode === 'secrets-only') {
       const scan = await scanIssue(issueKeyInput, caller, now);
-      const blocking = openFindings(scan.record.findings).filter((f) => f.severity === 'CRITICAL' || f.severity === 'HIGH');
+      const policy = await projectPolicy(scan.record.projectKey);
+      const blockingSevs = toShipPolicy(policy).blockingSeverities;
+      const blocking = openFindings(scan.record.findings).filter((f) => blockingSevs.includes(f.severity));
       if (blocking.length === 0) return { result: true };
       const top = blocking[0]!;
+      const severityScope = policy.blockOnMediumSecrets ? 'open secret' : 'open high/critical secret';
       return {
         result: false,
-        errorMessage: `ShipGate blocked this transition: ${blocking.length} open high/critical secret${blocking.length === 1 ? '' : 's'} on ${issueKeyInput} (${top.ruleName} ${top.maskedPreview}). Rotate and click Mark rotated in the ShipGate panel.`,
+        errorMessage: `ShipGate blocked this transition: ${blocking.length} ${severityScope}${blocking.length === 1 ? '' : 's'} on ${issueKeyInput} (${top.ruleName} ${top.maskedPreview}). Rotate and click Mark rotated in the ShipGate panel.`,
       };
     }
 
@@ -921,7 +1061,7 @@ export async function sampleSanitizeDraft(caller: Caller): Promise<{ sample: str
 export async function issueAttestation(issueKeyInput: unknown, caller: Caller, now = Date.now()): Promise<ReleaseAttestation> {
   requireUser(caller);
   const evaluation = await evaluate(issueKeyInput, caller, now);
-  const audit = await store.listAudit(evaluation.issue.projectKey, 25);
+  const audit = await store.listAudit(evaluation.issue.projectKey, 100);
   return buildIssueAttestation({
     issueKey: evaluation.issue.key,
     projectKey: evaluation.issue.projectKey,
@@ -1028,6 +1168,7 @@ async function syncIssuePropertyFromScan(scan: IssueScan, now: number): Promise<
     toShipPolicy(policy),
   );
   await syncIssueProperty(scan.record.issueKey, assessment, open.length, activeValidGates, now);
+  await syncAlertLabel(scan.issue, openRefs, policy);
 }
 
 /** Refreshes the JQL entity property from stored scan + gate state (no extra Confluence or TWG calls). */

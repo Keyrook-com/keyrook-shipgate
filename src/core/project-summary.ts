@@ -54,6 +54,7 @@ export interface ProjectSummary {
   issuesWithOpenFindings: number;
   openFindings: Record<Severity, number>;
   rotatedFindings: number;
+  dismissedFindings: number;
   gates: Record<GateLifecycle, number> & { pending: number };
   riskiestIssues: Array<{ issueKey: string; summary: string; open: Record<Severity, number>; riskPoints: number }>;
   recentFindings: Array<{
@@ -80,6 +81,7 @@ export function summarizeProject(
 ): ProjectSummary {
   const totals = emptyCounts();
   let rotated = 0;
+  let dismissed = 0;
   const perIssue: ProjectSummary['riskiestIssues'] = [];
   const recent: ProjectSummary['recentFindings'] = [];
 
@@ -87,6 +89,7 @@ export function summarizeProject(
     const open = emptyCounts();
     for (const finding of scan.findings) {
       if (finding.status === 'ROTATED') rotated += 1;
+      if (finding.status === 'DISMISSED') dismissed += 1;
       recent.push({
         issueKey: scan.issueKey,
         ruleName: finding.ruleName,
@@ -117,6 +120,7 @@ export function summarizeProject(
     issuesWithOpenFindings: issuesWithOpen,
     openFindings: totals,
     rotatedFindings: rotated,
+    dismissedFindings: dismissed,
     gates: gateCounts,
     riskiestIssues: perIssue.sort((a, b) => b.riskPoints - a.riskPoints || a.issueKey.localeCompare(b.issueKey)).slice(0, 5),
     recentFindings: recent.sort((a, b) => b.firstSeenAt - a.firstSeenAt).slice(0, 10),

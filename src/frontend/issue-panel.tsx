@@ -30,12 +30,14 @@ import ForgeReconciler, {
   TabPanel,
   Tabs,
   Text,
+  TextArea,
   Textfield,
   Tooltip,
   User,
   xcss,
 } from '@forge/react';
 import type { ReleaseAttestation } from '../core/attestation';
+import type { SanitizeResult } from '../core/sanitizer';
 import type { inspectGate, issuePanelState } from '../services/shipgate';
 import {
   AttestationModal,
@@ -51,6 +53,7 @@ import {
   SeverityLozenge,
   VerdictLozenge,
   call,
+  flag,
   formatDate,
   inputValue,
   locationLabel,
@@ -112,6 +115,7 @@ function ScoreSummary({ state }: { state: PanelState }) {
 
 function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => void }) {
   const { busy, run } = useMutation();
+  const [dismissing, setDismissing] = useState<Finding | null>(null);
   const docTitle = (pageId: string) => state.docs.find((d) => d.pageId === pageId)?.title ?? `page ${pageId}`;
   const where = (f: Finding) =>
     f.location.kind === 'confluence-page'
@@ -130,6 +134,26 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
     );
     if (done) onChanged();
   };
+
+  const dismiss = async (reason: string) => {
+    if (!dismissing) return;
+    const done = await run(
+      'dismiss',
+      () =>
+        call('dismissFinding', {
+          findingId: dismissing.id,
+          reason,
+          ...(dismissing.location.kind === 'confluence-page' ? { locationRef: dismissing.location.ref } : {}),
+        }),
+      'Finding dismissed as false positive',
+    );
+    if (done) {
+      setDismissing(null);
+      onChanged();
+    }
+  };
+
+  const canDismiss = (f: Finding) => f.status === 'OPEN' && (f.severity === 'MEDIUM' || state.canApprove);
 
   const rows = state.findings.map((f) => ({
     key: f.id,
@@ -154,11 +178,20 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
         key: 'action',
         content:
           f.status === 'OPEN' ? (
-            <Tooltip content="Confirm the credential was revoked at its issuer and replaced">
-              <Button spacing="compact" isDisabled={busy !== null} onClick={() => void rotate(f)}>
-                {busy === `rotate:${f.id}` ? 'Saving…' : 'Mark rotated'}
-              </Button>
-            </Tooltip>
+            <ButtonGroup label="Finding actions">
+              <Tooltip content="Confirm the credential was revoked at its issuer and replaced">
+                <Button spacing="compact" isDisabled={busy !== null} onClick={() => void rotate(f)}>
+                  {busy === `rotate:${f.id}` ? 'Saving…' : 'Mark rotated'}
+                </Button>
+              </Tooltip>
+              {canDismiss(f) ? (
+                <Tooltip content="Dismiss as a false positive (for example, a synthetic test fixture) with an audited reason">
+                  <Button appearance="subtle" spacing="compact" isDisabled={busy !== null} onClick={() => setDismissing(f)}>
+                    Dismiss
+                  </Button>
+                </Tooltip>
+              ) : null}
+            </ButtonGroup>
           ) : (
             ''
           ),
@@ -186,8 +219,25 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
       />
       <RotationSteps findings={state.findings} />
       <Text color="color.text.subtlest" size="small">
-        {MASKED_NOTE} Removing a value from the text does not un-leak it: rotate it, then mark it rotated.
+        {MASKED_NOTE} Removing a value from the text does not un-leak it: rotate it, then mark it rotated. False positives can be dismissed
+        with an audited reason.
       </Text>
+      <ModalTransition>
+        {dismissing ? (
+          <ReasonModal
+            title={`Dismiss ${dismissing.ruleName} as false positive?`}
+            body="Records this finding as a false positive in the SHA-256 audit chain so it no longer lowers Ship Confidence or blocks transitions."
+            confirmLabel="Dismiss finding"
+            busyLabel="Dismissing…"
+            tone="warning"
+            placeholder="e.g. Synthetic unit test fixture"
+            busy={busy === 'dismiss'}
+            disabled={busy !== null}
+            onConfirm={(reason) => void dismiss(reason)}
+            onClose={() => setDismissing(null)}
+          />
+        ) : null}
+      </ModalTransition>
     </Stack>
   );
 }
@@ -357,9 +407,17 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
         key: 'action',
         content: state.canApprove ? (
           <ButtonGroup label="Gate request actions">
-            <Button spacing="compact" appearance="primary" isDisabled={busy !== null || blocked} onClick={() => void approve(p)}>
-              {busy === `approve:${p.gateId}` ? 'Approving…' : 'Approve'}
-            </Button>
+            {state.policy.requireSeparateApprover && p.requestedBy === state.viewerAccountId ? (
+              <Tooltip content="Four-eyes policy is enabled: another project admin must approve a gate you requested">
+                <Button spacing="compact" appearance="primary" isDisabled>
+                  Approve
+                </Button>
+              </Tooltip>
+            ) : (
+              <Button spacing="compact" appearance="primary" isDisabled={busy !== null || blocked} onClick={() => void approve(p)}>
+                {busy === `approve:${p.gateId}` ? 'Approving…' : 'Approve'}
+              </Button>
+            )}
             <Button spacing="compact" isDisabled={busy !== null} onClick={() => setDenying(p)}>
               Deny
             </Button>
@@ -433,6 +491,9 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
         </Inline>
         <Text color="color.text.subtlest" size="small">
           Defaults come from the project's ShipGate policy.
+          {state.policy.requireSeparateApprover
+            ? ' Four-eyes policy is on: a separate project admin must approve gates you request or work items assigned to you.'
+            : ''}
         </Text>
       </Stack>
 
@@ -617,6 +678,97 @@ function ContextTab({ state }: { state: PanelState }) {
   );
 }
 
+function SanitizeCommentTab({ issueKey, onPosted }: { issueKey: string; onPosted: () => void }) {
+  const { busy, run } = useMutation();
+  const [raw, setRaw] = useState('');
+  const [preview, setPreview] = useState<SanitizeResult | null>(null);
+
+  const previewRedacted = async () => {
+    const out = await run('preview-sanitize', () => call<SanitizeResult>('sanitizeDraft', { text: raw }));
+    if (out) setPreview(out);
+  };
+
+  const loadSample = async () => {
+    const out = await run('sample', () => call<{ sample: string }>('getSanitizeSample'));
+    if (out) {
+      setRaw(out.sample);
+      setPreview(null);
+    }
+  };
+
+  const postClean = async () => {
+    const out = await run('post-clean', () =>
+      call<{ posted: boolean; findingsScrubbed: number; totalOccurrences: number }>('postSanitizedComment', { text: raw }),
+    );
+    if (!out) return;
+    flag(
+      'success',
+      'Clean comment posted',
+      out.totalOccurrences > 0
+        ? `Scrubbed ${out.totalOccurrences} secret occurrence${out.totalOccurrences === 1 ? '' : 's'} in memory before posting to ${issueKey}.`
+        : `Posted to ${issueKey} with zero secrets detected.`,
+    );
+    setRaw('');
+    setPreview(null);
+    onPosted();
+  };
+
+  return (
+    <Stack space="space.150">
+      <SectionMessage appearance="information" title="Scrub & post safely to this work item">
+        <Text>
+          Paste deployment logs, stack traces, or .env blocks here. ShipGate redacts every secret in memory and posts only the clean
+          comment as you, so raw credentials never touch Jira or edit history.
+        </Text>
+      </SectionMessage>
+      <Stack space="space.075">
+        <Label labelFor="shipgate-issue-sanitize-input">Draft comment</Label>
+        <TextArea
+          id="shipgate-issue-sanitize-input"
+          isMonospaced
+          minimumRows={5}
+          resize="vertical"
+          spellCheck={false}
+          placeholder="Paste a deployment log or stack trace to scrub before commenting…"
+          value={raw}
+          onChange={(e) => {
+            setRaw(inputValue(e));
+            setPreview(null);
+          }}
+        />
+        <ButtonGroup label="Sanitize comment actions">
+          <Button appearance="primary" isDisabled={busy !== null || raw.trim().length === 0} onClick={() => void postClean()}>
+            {busy === 'post-clean' ? 'Posting clean comment…' : `Post clean comment to ${issueKey}`}
+          </Button>
+          <Button isDisabled={busy !== null || raw.trim().length === 0} onClick={() => void previewRedacted()}>
+            {busy === 'preview-sanitize' ? 'Scrubbing…' : 'Preview redacted'}
+          </Button>
+          <Button appearance="subtle" isDisabled={busy !== null} onClick={() => void loadSample()}>
+            {busy === 'sample' ? 'Loading…' : 'Load synthetic sample'}
+          </Button>
+        </ButtonGroup>
+      </Stack>
+      {preview ? (
+        <Stack space="space.100">
+          {preview.findingsCount === 0 ? (
+            <SectionMessage appearance="success" title="No secrets detected">
+              <Text>{`Checked ${preview.scannedChars} characters across all 32 detectors. Safe to post as-is.`}</Text>
+            </SectionMessage>
+          ) : (
+            <SectionMessage
+              appearance="warning"
+              title={`Will scrub ${preview.totalOccurrences} secret occurrence${preview.totalOccurrences === 1 ? '' : 's'} (${preview.findingsCount} distinct)`}
+            >
+              <Text>Only the redacted comment below will be posted to Jira.</Text>
+            </SectionMessage>
+          )}
+          <CodeBlock language="text" text={preview.sanitizedText} shouldWrapLongLines />
+        </Stack>
+      ) : null}
+    </Stack>
+  );
+}
+
 function IssuePanel() {
   const { data, error, loading, reload } = useResolverData<PanelState>('getIssueState');
   const { busy, run } = useMutation();
@@ -655,6 +807,7 @@ function IssuePanel() {
         <TabList>
           <Tab>{`Secrets (${openCount} open)`}</Tab>
           <Tab>{`Release gates (${activeGates} active, ${data.pending.length} waiting)`}</Tab>
+          <Tab>Sanitize &amp; comment</Tab>
           <Tab>Why this score</Tab>
         </TabList>
         <TabPanel>
@@ -665,6 +818,11 @@ function IssuePanel() {
         <TabPanel>
           <Box paddingBlock="space.150">
             <GatesTab state={data} onChanged={refresh} />
+          </Box>
+        </TabPanel>
+        <TabPanel>
+          <Box paddingBlock="space.150">
+            <SanitizeCommentTab issueKey={data.issue.key} onPosted={refresh} />
           </Box>
         </TabPanel>
         <TabPanel>

@@ -39,6 +39,8 @@ describe('project policy', () => {
       defaultTtlMinutes: 60,
       defaultMaxUses: 1,
       autoCommentOnLeak: false,
+      requireSeparateApprover: false,
+      blockOnMediumSecrets: false,
     });
     expect(toShipPolicy(DEFAULT_PROJECT_POLICY)).toEqual(DEFAULT_POLICY);
     expect(normalizeProjectPolicy(undefined)).toEqual(DEFAULT_PROJECT_POLICY);
@@ -65,6 +67,8 @@ describe('project policy', () => {
       { ...DEFAULT_PROJECT_POLICY, defaultMaxUses: 2 },
       { ...DEFAULT_PROJECT_POLICY, defaultMaxUses: 10 },
       { ...DEFAULT_PROJECT_POLICY, autoCommentOnLeak: 'yes' },
+      { ...DEFAULT_PROJECT_POLICY, requireSeparateApprover: 'yes' },
+      { ...DEFAULT_PROJECT_POLICY, blockOnMediumSecrets: 1 },
     ];
     for (const input of rejected) expect(validateProjectPolicy(input).ok).toBe(false);
     expect(validateProjectPolicy(null)).toMatchObject({ ok: false, errors: expect.arrayContaining([expect.stringMatching(/minShipScore/)]) });
@@ -73,13 +77,24 @@ describe('project policy', () => {
 
   it('reads damaged stored records field by field', () => {
     expect(
-      normalizeProjectPolicy({ minShipScore: 90, requireRunbook: 'no', defaultTtlMinutes: 7, defaultMaxUses: 5, autoCommentOnLeak: 'bad', extra: true }),
+      normalizeProjectPolicy({
+        minShipScore: 90,
+        requireRunbook: 'no',
+        defaultTtlMinutes: 7,
+        defaultMaxUses: 5,
+        autoCommentOnLeak: 'bad',
+        requireSeparateApprover: 'nope',
+        blockOnMediumSecrets: 42,
+        extra: true,
+      }),
     ).toEqual({
       minShipScore: 90,
       requireRunbook: true,
       defaultTtlMinutes: 60,
       defaultMaxUses: 5,
       autoCommentOnLeak: false,
+      requireSeparateApprover: false,
+      blockOnMediumSecrets: false,
     });
     expect(normalizeProjectPolicy({ autoCommentOnLeak: true }).autoCommentOnLeak).toBe(true);
   });

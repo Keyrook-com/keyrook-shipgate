@@ -90,6 +90,13 @@ export async function addIssueLabel(issueKey: string, label: string): Promise<vo
   });
 }
 
+export async function removeIssueLabel(issueKey: string, label: string): Promise<void> {
+  await call('jira', 'app', 'Remove label', route`/rest/api/3/issue/${issueKey}`, {
+    method: 'PUT',
+    body: JSON.stringify({ update: { labels: [{ remove: label }] } }),
+  });
+}
+
 export async function searchRecentIssueKeys(principal: Principal, projectKey: string, max = 25): Promise<string[]> {
   const jql = `project = "${projectKey.replace(/"/g, '')}" ORDER BY updated DESC`;
   const result = await call<{ issues?: Array<{ key?: string }> }>(

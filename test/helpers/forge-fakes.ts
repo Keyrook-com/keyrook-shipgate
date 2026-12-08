@@ -170,7 +170,10 @@ class FakeSite {
     if (!sub && method === 'GET') return response(200, this.issueJson(issue));
     if (!sub && method === 'PUT') {
       const body = JSON.parse(init?.body ?? '{}');
-      for (const op of body.update?.labels ?? []) if (op.add && !issue.labels.includes(op.add)) issue.labels.push(op.add);
+      for (const op of body.update?.labels ?? []) {
+        if (op.add && !issue.labels.includes(op.add)) issue.labels.push(op.add);
+        if (op.remove) issue.labels = issue.labels.filter((l) => l !== op.remove);
+      }
       return response(204);
     }
     if (sub === 'comment' && method === 'GET') return response(200, { comments: this.comments.get(issue.key) ?? [] });

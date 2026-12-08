@@ -59,7 +59,10 @@ export function accountRefs(kind: RecordKind, value: unknown): AccountRef[] {
   if (!asObject(value)) return out;
   switch (kind) {
     case 'scan':
-      for (const f of (value as ScanLike).findings ?? []) ref(f.rotatedBy, f.rotatedAt ?? f.lastSeenAt, out);
+      for (const f of (value as ScanLike).findings ?? []) {
+        ref(f.rotatedBy, f.rotatedAt ?? f.lastSeenAt, out);
+        ref(f.dismissedBy, f.dismissedAt ?? f.lastSeenAt, out);
+      }
       break;
     case 'pending': {
       const p = value as PendingGate;
@@ -118,8 +121,19 @@ export function eraseAccounts(kind: RecordKind, value: unknown, closed: Readonly
   switch (kind) {
     case 'scan': {
       const scan = value as ScanLike;
-      if (!scan.findings?.some((f) => f.rotatedBy !== undefined && closed.has(f.rotatedBy))) return null;
-      const findings = scan.findings.map((f) => (f.rotatedBy !== undefined && closed.has(f.rotatedBy) ? { ...f, rotatedBy: ERASED_ACCOUNT } : f));
+      if (
+        !scan.findings?.some(
+          (f) => (f.rotatedBy !== undefined && closed.has(f.rotatedBy)) || (f.dismissedBy !== undefined && closed.has(f.dismissedBy)),
+        )
+      ) {
+        return null;
+      }
+      const findings = scan.findings.map((f) => {
+        const next = { ...f };
+        if (next.rotatedBy !== undefined && closed.has(next.rotatedBy)) next.rotatedBy = ERASED_ACCOUNT;
+        if (next.dismissedBy !== undefined && closed.has(next.dismissedBy)) next.dismissedBy = ERASED_ACCOUNT;
+        return next;
+      });
       return { value: { ...scan, findings }, revokedGate: false };
     }
     case 'pending': {

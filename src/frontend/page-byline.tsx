@@ -1,14 +1,15 @@
 /**
  * Confluence byline popup: a live secret scan of the page being viewed.
  */
-import React from 'react';
-import ForgeReconciler, { Button, Code, DynamicTable, Inline, SectionMessage, Stack, Text, Tooltip } from '@forge/react';
+import React, { useState } from 'react';
+import ForgeReconciler, { Button, ButtonGroup, Code, DynamicTable, Inline, ModalTransition, SectionMessage, Stack, Text, Tooltip } from '@forge/react';
 import type { StoredFinding } from '../core/findings';
 import {
   FindingStatus,
   LoadError,
   Loading,
   MASKED_NOTE,
+  ReasonModal,
   RotationSteps,
   SeverityLozenge,
   call,
@@ -27,12 +28,25 @@ interface PageState {
 function PageByline() {
   const { data, error, loading, reload } = useResolverData<PageState>('getPageState');
   const { busy, run } = useMutation();
+  const [dismissing, setDismissing] = useState<StoredFinding | null>(null);
   if (!data) return loading ? <Loading label="Scanning this page…" /> : <LoadError message={error ?? 'No data'} />;
 
   const open = data.findings.filter((f) => f.status === 'OPEN');
   const rotate = async (finding: StoredFinding) => {
     const done = await run(`rotate:${finding.id}`, () => call('markPageRotated', { findingId: finding.id }), 'Marked as rotated');
     if (done) void reload();
+  };
+  const dismiss = async (reason: string) => {
+    if (!dismissing) return;
+    const done = await run(
+      'dismiss',
+      () => call('dismissPageFinding', { findingId: dismissing.id, reason }),
+      'Finding dismissed as false positive',
+    );
+    if (done) {
+      setDismissing(null);
+      void reload();
+    }
   };
 
   return (
@@ -84,9 +98,14 @@ function PageByline() {
                 key: 'action',
                 content:
                   f.status === 'OPEN' ? (
-                    <Button spacing="compact" isDisabled={busy !== null} onClick={() => void rotate(f)}>
-                      {busy === `rotate:${f.id}` ? 'Saving…' : 'Mark rotated'}
-                    </Button>
+                    <ButtonGroup label="Finding actions">
+                      <Button spacing="compact" isDisabled={busy !== null} onClick={() => void rotate(f)}>
+                        {busy === `rotate:${f.id}` ? 'Saving…' : 'Mark rotated'}
+                      </Button>
+                      <Button appearance="subtle" spacing="compact" isDisabled={busy !== null} onClick={() => setDismissing(f)}>
+                        Dismiss
+                      </Button>
+                    </ButtonGroup>
                   ) : (
                     ''
                   ),
@@ -107,6 +126,22 @@ function PageByline() {
           {loading ? 'Rescanning…' : 'Rescan'}
         </Button>
       </Inline>
+      <ModalTransition>
+        {dismissing ? (
+          <ReasonModal
+            title={`Dismiss ${dismissing.ruleName} as false positive?`}
+            body="Records this finding as a false positive in the Confluence audit chain so it no longer counts as an exposed secret."
+            confirmLabel="Dismiss finding"
+            busyLabel="Dismissing…"
+            tone="warning"
+            placeholder="e.g. Example placeholder token"
+            busy={busy === 'dismiss'}
+            disabled={busy !== null}
+            onConfirm={(reason) => void dismiss(reason)}
+            onClose={() => setDismissing(null)}
+          />
+        ) : null}
+      </ModalTransition>
     </Stack>
   );
 }

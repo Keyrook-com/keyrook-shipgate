@@ -101,6 +101,7 @@ describe('release attestation builder', () => {
       hygieneScore: 90,
       openFindings: { CRITICAL: 1, HIGH: 0, MEDIUM: 0 },
       rotatedFindings: 4,
+      dismissedFindings: 0,
       gates: { ACTIVE: 2, EXPIRED: 1, EXHAUSTED: 3, REVOKED: 0, pending: 1 },
       riskiestIssues: [],
       recentFindings: [],

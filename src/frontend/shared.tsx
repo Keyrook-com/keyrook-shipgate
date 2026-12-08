@@ -28,6 +28,7 @@ import {
   Tabs,
   Text,
   Textfield,
+  Tooltip,
   User,
 } from '@forge/react';
 import type { ReleaseAttestation } from '../core/attestation';
@@ -167,8 +168,12 @@ export function GateLozenge({ lifecycle }: { lifecycle: GateLifecycle }) {
   return <Lozenge appearance={appearance}>{lifecycle.toLowerCase()}</Lozenge>;
 }
 
-export function FindingStatus({ finding }: { finding: Pick<StoredFinding, 'status' | 'presentInText'> }) {
+export function FindingStatus({ finding }: { finding: Pick<StoredFinding, 'status' | 'presentInText' | 'dismissReason'> }) {
   if (finding.status === 'ROTATED') return <Lozenge appearance="success">Rotated</Lozenge>;
+  if (finding.status === 'DISMISSED') {
+    const badge = <Lozenge appearance="default">Dismissed</Lozenge>;
+    return finding.dismissReason ? <Tooltip content={`False positive: ${finding.dismissReason}`}>{badge}</Tooltip> : badge;
+  }
   if (!finding.presentInText) return <Lozenge appearance="moved">Removed, not rotated</Lozenge>;
   return <Lozenge appearance="removed">Exposed</Lozenge>;
 }
@@ -239,7 +244,7 @@ export function RotationSteps({ findings }: { findings: readonly RemediationFind
   );
 }
 
-/** Confirmation with a required reason that goes into the audit trail (revoke a gate, deny a request). */
+/** Confirmation with a required reason that goes into the audit trail (revoke a gate, deny a request, dismiss a finding). */
 export function ReasonModal(props: {
   title: string;
   body: string;
@@ -247,20 +252,29 @@ export function ReasonModal(props: {
   busyLabel: string;
   busy: boolean;
   disabled: boolean;
+  tone?: 'danger' | 'warning';
+  placeholder?: string;
   onConfirm: (reason: string) => void;
   onClose: () => void;
 }) {
   const [reason, setReason] = useState('');
+  const tone = props.tone ?? 'danger';
   return (
     <Modal onClose={props.onClose} width="small">
       <ModalHeader>
-        <ModalTitle appearance="danger">{props.title}</ModalTitle>
+        <ModalTitle appearance={tone}>{props.title}</ModalTitle>
       </ModalHeader>
       <ModalBody>
         <Stack space="space.100">
           <Text>{props.body}</Text>
           <Label labelFor="shipgate-reason">Reason (kept in the audit trail)</Label>
-          <Textfield id="shipgate-reason" maxLength={200} value={reason} onChange={(e) => setReason(inputValue(e))} />
+          <Textfield
+            id="shipgate-reason"
+            maxLength={200}
+            placeholder={props.placeholder}
+            value={reason}
+            onChange={(e) => setReason(inputValue(e))}
+          />
         </Stack>
       </ModalBody>
       <ModalFooter>
@@ -268,7 +282,7 @@ export function ReasonModal(props: {
           <Button appearance="subtle" onClick={props.onClose}>
             Cancel
           </Button>
-          <Button appearance="danger" isDisabled={props.disabled || reason.trim().length === 0} onClick={() => props.onConfirm(reason)}>
+          <Button appearance={tone} isDisabled={props.disabled || reason.trim().length === 0} onClick={() => props.onConfirm(reason)}>
             {props.busy ? props.busyLabel : props.confirmLabel}
           </Button>
         </ButtonGroup>

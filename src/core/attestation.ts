@@ -38,10 +38,16 @@ export interface ProjectAttestationInput {
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
+/** Escapes Markdown table pipes/backticks and prevents Rovo from auto-linking `scheme://` inside code spans. */
+function safeMdCode(value: string): string {
+  return value.replace(/\|/g, '\\|').replace(/`/g, "'").replace(/:\/\//g, ':\u200B//');
+}
+
 export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAttestation {
   const generatedAt = iso(input.generatedAt);
   const openCount = input.findings.filter((f) => f.status === 'OPEN').length;
   const rotatedCount = input.findings.filter((f) => f.status === 'ROTATED').length;
+  const dismissedCount = input.findings.filter((f) => f.status === 'DISMISSED').length;
   const activeGate = input.gates.find((g) => g.lifecycle === 'ACTIVE') ?? null;
 
   const payload = {
@@ -63,12 +69,14 @@ export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAtte
     secrets: {
       open: openCount,
       rotated: rotatedCount,
+      dismissed: dismissedCount,
       items: input.findings.map((f) => ({
         ruleId: f.ruleId,
         severity: f.severity,
         maskedPreview: f.maskedPreview,
         status: f.status,
         ...(f.rotatedAt ? { rotatedAt: iso(f.rotatedAt) } : {}),
+        ...(f.dismissedAt ? { dismissedAt: iso(f.dismissedAt), dismissReason: f.dismissReason ?? '' } : {}),
       })),
     },
     activeGate: activeGate
@@ -94,7 +102,7 @@ export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAtte
     '',
     `- **Verdict:** \`${input.assessment.verdict}\` (**${input.assessment.score} / 100** Ship Confidence, policy minimum \`${input.policy.minShipScore}\`)`,
     `- **Context Hash:** \`${input.assessment.contextHash.slice(0, 16)}\` (Teamwork Graph: \`${input.assessment.twgStatus}\`)`,
-    `- **Secret Hygiene:** ${openCount} open, ${rotatedCount} rotated (zero raw secrets stored)`,
+    `- **Secret Hygiene:** ${openCount} open, ${rotatedCount} rotated${dismissedCount > 0 ? `, ${dismissedCount} dismissed` : ''} (zero raw secrets stored)`,
     activeGate
       ? `- **Release Gate:** \`${activeGate.gateId}\` (\`${activeGate.scope}\`, ${activeGate.usesConsumed}/${activeGate.maxUses} uses, expires \`${iso(activeGate.expiresAt)}\`)`
       : `- **Release Gate:** None active`,
@@ -105,7 +113,7 @@ export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAtte
   if (input.findings.length > 0) {
     lines.push('', '| Severity | Detector | Masked Value | Status |', '|---|---|---|---|');
     for (const f of input.findings) {
-      lines.push(`| ${f.severity} | ${f.ruleName} | \`${f.maskedPreview}\` | ${f.status} |`);
+      lines.push(`| ${f.severity} | ${f.ruleName} | \`${safeMdCode(f.maskedPreview)}\` | ${f.status} |`);
     }
   }
 
@@ -145,7 +153,7 @@ export function buildProjectAttestation(input: ProjectAttestationInput): Release
     `- **Hygiene Score:** **${input.summary.hygieneScore}%** (${input.summary.issuesScanned} work items scanned, ${input.summary.issuesWithOpenFindings} with open secrets)`,
     `- **Open Secrets:** ${totalOpen} (${input.summary.openFindings.CRITICAL} critical, ${input.summary.openFindings.HIGH} high, ${input.summary.openFindings.MEDIUM} medium) · **Rotated:** ${input.summary.rotatedFindings}`,
     `- **Release Gates:** ${input.summary.gates.ACTIVE} active, ${input.summary.gates.pending} pending, ${input.summary.gates.REVOKED} revoked, ${input.summary.gates.EXHAUSTED} used`,
-    `- **Policy:** min score \`${input.policy.minShipScore}\`, runbook required \`${input.policy.requireRunbook ? 'on' : 'off'}\`, auto-comment alert \`${input.policy.autoCommentOnLeak ? 'on' : 'off'}\``,
+    `- **Policy:** min score \`${input.policy.minShipScore}\`, runbook required \`${input.policy.requireRunbook ? 'on' : 'off'}\`, auto-comment alert \`${input.policy.autoCommentOnLeak ? 'on' : 'off'}\`, four-eyes \`${input.policy.requireSeparateApprover ? 'on' : 'off'}\`, block medium \`${input.policy.blockOnMediumSecrets ? 'on' : 'off'}\``,
     `- **Audit Chain:** ${input.auditChain.ok ? `Verified (${input.auditChain.length} SHA-256 linked events${headHash ? `, head \`${headHash.slice(0, 16)}\`` : ''})` : 'Integrity check failed'}`,
     `- **Generated:** \`${generatedAt}\``,
   ];

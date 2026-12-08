@@ -32,6 +32,10 @@ export interface ProjectPolicy {
   defaultMaxUses: DefaultMaxUses;
   /** When true, ShipGate posts a redacted warning comment on newly detected high/critical leaks. */
   autoCommentOnLeak: boolean;
+  /** When true, a project admin cannot approve a pending gate request they themselves filed (four-eyes principle). */
+  requireSeparateApprover: boolean;
+  /** When true, MEDIUM severity secret findings also block shipping (BLOCKED_SECRETS). */
+  blockOnMediumSecrets: boolean;
 }
 
 /** What is stored at `policy:<PROJECT>`. `updatedBy` is an account ID, so the personal data sweep covers it. */
@@ -47,12 +51,22 @@ export const DEFAULT_PROJECT_POLICY: Readonly<ProjectPolicy> = Object.freeze({
   defaultTtlMinutes: 60,
   defaultMaxUses: 1,
   autoCommentOnLeak: false,
+  requireSeparateApprover: false,
+  blockOnMediumSecrets: false,
 });
 
 const oneOf = <T extends number>(options: readonly T[], value: unknown): value is T =>
   typeof value === 'number' && (options as readonly number[]).includes(value);
 
-const POLICY_FIELDS = ['minShipScore', 'requireRunbook', 'defaultTtlMinutes', 'defaultMaxUses', 'autoCommentOnLeak'] as const;
+const POLICY_FIELDS = [
+  'minShipScore',
+  'requireRunbook',
+  'defaultTtlMinutes',
+  'defaultMaxUses',
+  'autoCommentOnLeak',
+  'requireSeparateApprover',
+  'blockOnMediumSecrets',
+] as const;
 
 /** Strict validation for a save: every required field must be one of the offered values. */
 export function validateProjectPolicy(input: unknown): { ok: true; value: ProjectPolicy } | { ok: false; errors: string[] } {
@@ -65,6 +79,12 @@ export function validateProjectPolicy(input: unknown): { ok: true; value: Projec
   if (source.autoCommentOnLeak !== undefined && typeof source.autoCommentOnLeak !== 'boolean') {
     errors.push('autoCommentOnLeak must be true or false');
   }
+  if (source.requireSeparateApprover !== undefined && typeof source.requireSeparateApprover !== 'boolean') {
+    errors.push('requireSeparateApprover must be true or false');
+  }
+  if (source.blockOnMediumSecrets !== undefined && typeof source.blockOnMediumSecrets !== 'boolean') {
+    errors.push('blockOnMediumSecrets must be true or false');
+  }
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
@@ -74,6 +94,10 @@ export function validateProjectPolicy(input: unknown): { ok: true; value: Projec
       defaultTtlMinutes: source.defaultTtlMinutes as DefaultTtlMinutes,
       defaultMaxUses: source.defaultMaxUses as DefaultMaxUses,
       autoCommentOnLeak: typeof source.autoCommentOnLeak === 'boolean' ? source.autoCommentOnLeak : DEFAULT_PROJECT_POLICY.autoCommentOnLeak,
+      requireSeparateApprover:
+        typeof source.requireSeparateApprover === 'boolean' ? source.requireSeparateApprover : DEFAULT_PROJECT_POLICY.requireSeparateApprover,
+      blockOnMediumSecrets:
+        typeof source.blockOnMediumSecrets === 'boolean' ? source.blockOnMediumSecrets : DEFAULT_PROJECT_POLICY.blockOnMediumSecrets,
     },
   };
 }
@@ -87,6 +111,10 @@ export function normalizeProjectPolicy(stored: unknown): ProjectPolicy {
     defaultTtlMinutes: oneOf(DEFAULT_TTL_OPTIONS, source.defaultTtlMinutes) ? source.defaultTtlMinutes : DEFAULT_PROJECT_POLICY.defaultTtlMinutes,
     defaultMaxUses: oneOf(DEFAULT_USES_OPTIONS, source.defaultMaxUses) ? source.defaultMaxUses : DEFAULT_PROJECT_POLICY.defaultMaxUses,
     autoCommentOnLeak: typeof source.autoCommentOnLeak === 'boolean' ? source.autoCommentOnLeak : DEFAULT_PROJECT_POLICY.autoCommentOnLeak,
+    requireSeparateApprover:
+      typeof source.requireSeparateApprover === 'boolean' ? source.requireSeparateApprover : DEFAULT_PROJECT_POLICY.requireSeparateApprover,
+    blockOnMediumSecrets:
+      typeof source.blockOnMediumSecrets === 'boolean' ? source.blockOnMediumSecrets : DEFAULT_PROJECT_POLICY.blockOnMediumSecrets,
   };
 }
 
@@ -96,6 +124,7 @@ export function toShipPolicy(policy: ProjectPolicy, base: ShipPolicy = DEFAULT_P
     ...base,
     shipThreshold: policy.minShipScore,
     missingDocPenalty: policy.requireRunbook ? base.missingDocPenalty : 0,
+    blockingSeverities: policy.blockOnMediumSecrets ? (['CRITICAL', 'HIGH', 'MEDIUM'] as const) : base.blockingSeverities,
   };
 }
 

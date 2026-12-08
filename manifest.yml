@@ -279,6 +279,16 @@ modules:
       title: ShipGate
       icon: resource:icons;shipgate.svg
 
+  jira:issueContext:
+    - key: shipgate-issue-context
+      resource: issue-context
+      resolver:
+        function: resolver
+      render: native
+      title: ShipGate
+      label: Release readiness
+      icon: resource:icons;shipgate.svg
+
   jira:projectPage:
     - key: shipgate-project-page
       resource: project-page
@@ -398,6 +408,8 @@ modules:
 resources:
   - key: issue-panel
     path: src/frontend/issue-panel.tsx
+  - key: issue-context
+    path: src/frontend/issue-context.tsx
   - key: project-page
     path: src/frontend/project-page.tsx
   - key: page-byline

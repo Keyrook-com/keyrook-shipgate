@@ -91,6 +91,8 @@ const AUDIT_LABEL: Record<AuditEvent['type'], string> = {
   SCAN_COMPLETED: 'Scan completed',
   SECRET_DETECTED: 'Secret detected',
   SECRET_ROTATED: 'Secret marked rotated',
+  SECRET_DISMISSED: 'Secret dismissed (false positive)',
+  SANITIZED_COMMENT_POSTED: 'Sanitized comment posted',
   GATE_REQUESTED: 'Gate requested',
   GATE_APPROVED: 'Gate approved',
   GATE_VERIFIED: 'Gate verified',
@@ -101,6 +103,23 @@ const AUDIT_LABEL: Record<AuditEvent['type'], string> = {
   POLICY_UPDATED: 'Policy updated',
   ACCOUNT_DATA_ERASED: 'Closed account erased',
 };
+
+type AuditCategory = 'all' | 'secrets' | 'gates' | 'policy';
+const AUDIT_FILTER_OPTIONS: ReadonlyArray<{ label: string; value: AuditCategory }> = [
+  { label: 'All events', value: 'all' },
+  { label: 'Secrets & sanitizer', value: 'secrets' },
+  { label: 'Release gates', value: 'gates' },
+  { label: 'Policy & privacy', value: 'policy' },
+];
+
+function matchesAuditCategory(type: AuditEvent['type'], category: AuditCategory): boolean {
+  if (category === 'all') return true;
+  if (category === 'secrets') {
+    return type === 'SECRET_DETECTED' || type === 'SECRET_ROTATED' || type === 'SECRET_DISMISSED' || type === 'SANITIZED_COMMENT_POSTED';
+  }
+  if (category === 'gates') return type.startsWith('GATE_');
+  return type === 'POLICY_UPDATED' || type === 'ACCOUNT_DATA_ERASED' || type === 'SCAN_COMPLETED';
+}
 
 function IssueLink({ issueKey }: { issueKey: string }) {
   return <Link href={`/browse/${issueKey}`}>{issueKey}</Link>;
@@ -133,7 +152,12 @@ function auditDetail(event: AuditEvent): string {
       return typeof d.remainingUses === 'number' ? `${d.remainingUses} use${d.remainingUses === 1 ? '' : 's'} left` : '';
     case 'GATE_REVOKED':
     case 'GATE_DENIED':
+    case 'SECRET_DISMISSED':
       return typeof d.reason === 'string' ? d.reason : '';
+    case 'SANITIZED_COMMENT_POSTED':
+      return typeof d.occurrencesScrubbed === 'number'
+        ? `${d.occurrencesScrubbed} secret${d.occurrencesScrubbed === 1 ? '' : 's'} scrubbed before posting`
+        : '';
     case 'POLICY_UPDATED':
       return typeof d.changes === 'string' ? d.changes : '';
     case 'ACCOUNT_DATA_ERASED':
@@ -173,6 +197,8 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
     defaultTtlMinutes: data.policy.defaultTtlMinutes,
     defaultMaxUses: data.policy.defaultMaxUses,
     autoCommentOnLeak: data.policy.autoCommentOnLeak,
+    requireSeparateApprover: data.policy.requireSeparateApprover,
+    blockOnMediumSecrets: data.policy.blockOnMediumSecrets,
   });
   const scoreOptions = numberOptions(data.policyOptions.minShipScore);
   const ttlOptions = numberOptions(data.policyOptions.defaultTtlMinutes, ' minutes');
@@ -183,7 +209,9 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
     draft.requireRunbook !== data.policy.requireRunbook ||
     draft.defaultTtlMinutes !== data.policy.defaultTtlMinutes ||
     draft.defaultMaxUses !== data.policy.defaultMaxUses ||
-    draft.autoCommentOnLeak !== data.policy.autoCommentOnLeak;
+    draft.autoCommentOnLeak !== data.policy.autoCommentOnLeak ||
+    draft.requireSeparateApprover !== data.policy.requireSeparateApprover ||
+    draft.blockOnMediumSecrets !== data.policy.blockOnMediumSecrets;
 
   const save = async () => {
     const result = await run('save-policy', () => call<{ changed: boolean }>('saveProjectPolicy', { policy: draft }), 'Policy saved');
@@ -251,6 +279,32 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
               options={usesOptions}
               value={pick(usesOptions, draft.defaultMaxUses)}
               onChange={(o: NumberOption | null) => o && setDraft({ ...draft, defaultMaxUses: o.value as ProjectPolicy['defaultMaxUses'] })}
+            />
+          </PolicyField>
+          <PolicyField
+            id="policy-four-eyes"
+            label="Require separate approver (four-eyes)"
+            help="When on, a project admin cannot approve a gate they requested or self-approve a work item assigned to them."
+          >
+            <Toggle
+              id="policy-four-eyes"
+              label="Require separate approver (four-eyes)"
+              isDisabled={readOnly}
+              isChecked={draft.requireSeparateApprover}
+              onChange={() => setDraft({ ...draft, requireSeparateApprover: !draft.requireSeparateApprover })}
+            />
+          </PolicyField>
+          <PolicyField
+            id="policy-block-medium"
+            label="Block shipping on Medium secrets"
+            help="When on, Medium severity findings (such as generic secret variable assignments) also produce BLOCKED_SECRETS."
+          >
+            <Toggle
+              id="policy-block-medium"
+              label="Block shipping on Medium secrets"
+              isDisabled={readOnly}
+              isChecked={draft.blockOnMediumSecrets}
+              onChange={() => setDraft({ ...draft, blockOnMediumSecrets: !draft.blockOnMediumSecrets })}
             />
           </PolicyField>
         </Stack>
@@ -559,6 +613,7 @@ function ProjectPage() {
   const { busy, run } = useMutation();
   const [confirmSeed, setConfirmSeed] = useState(false);
   const [attestation, setAttestation] = useState<ReleaseAttestation | null>(null);
+  const [auditFilter, setAuditFilter] = useState<AuditCategory>('all');
   const [tab, setTab] = useState(0);
 
   if (!data) return loading ? <Loading label="Loading project hygiene…" /> : <LoadError message={error ?? 'No data'} />;
@@ -667,7 +722,7 @@ function ProjectPage() {
         </Stat>
         <Stat label="Work items scanned" value={String(summary.issuesScanned)}>
           <Text size="small" color="color.text.subtlest">
-            {`${summary.issuesWithOpenFindings} with open secrets, ${summary.rotatedFindings} secrets rotated`}
+            {`${summary.issuesWithOpenFindings} with open secrets, ${summary.rotatedFindings} rotated${summary.dismissedFindings > 0 ? `, ${summary.dismissedFindings} dismissed` : ''}`}
           </Text>
         </Stat>
         <Stat label="Active gates" value={String(summary.gates.ACTIVE)}>
@@ -849,9 +904,17 @@ function ProjectPage() {
             <Stack space="space.150">
               <Inline spread="space-between" alignBlock="center" shouldWrap>
                 <Text color="color.text.subtle">Tamper-evident SHA-256 hash chain for {summary.projectKey}</Text>
-                <Button appearance="subtle" isDisabled={busy !== null} onClick={() => void exportCompliance()}>
-                  {busy === 'attest-project' ? 'Building…' : 'Export compliance report'}
-                </Button>
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Select
+                    inputId="shipgate-audit-filter"
+                    options={AUDIT_FILTER_OPTIONS as Array<{ label: string; value: AuditCategory }>}
+                    value={AUDIT_FILTER_OPTIONS.find((o) => o.value === auditFilter) ?? AUDIT_FILTER_OPTIONS[0]}
+                    onChange={(opt: { label: string; value: AuditCategory } | null) => opt && setAuditFilter(opt.value)}
+                  />
+                  <Button appearance="subtle" isDisabled={busy !== null} onClick={() => void exportCompliance()}>
+                    {busy === 'attest-project' ? 'Building…' : 'Export compliance report'}
+                  </Button>
+                </Inline>
               </Inline>
               {data.auditChain.ok ? (
                 <SectionMessage appearance="success" title="Audit chain verified">
@@ -878,7 +941,9 @@ function ProjectPage() {
                     { key: 'detail', content: 'Detail' },
                   ],
                 }}
-                rows={data.audit.map((e) => ({
+                rows={data.audit
+                  .filter((e) => matchesAuditCategory(e.type, auditFilter))
+                  .map((e) => ({
                   key: String(e.seq),
                   cells: [
                     { key: 'seq', content: String(e.seq) },

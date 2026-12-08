@@ -28,8 +28,8 @@ A public code repository is **not** required by the rules. ShipGate's is public 
 
 | Criterion | Where ShipGate earns it |
 |---|---|
-| Technological implementation: genuine, non-trivial, not a single hard-coded path | 32 detectors with provider-specific remediation, in-memory pre-paste sanitizer (UI + MCP/Rovo), deterministic scoring with per-project policy, JQL-indexed `jira:entityProperty`, `jira:dashboardGadget`, native `jira:workflowValidator` transition enforcement, HMAC-signed gates with drift detection and step-by-step live verification, Markdown + JSON release attestations (UI + MCP/Rovo), hash-chained audit, 207 tests across 16 suites, live triggers on any work item or page |
-| Design: complete, coherent product | Same verdict and language across the issue panel, project page, Jira dashboard gadget, JQL search, Jira workflow transitions, Confluence byline, Rovo agent and 9 MCP tools. The project page is a full release command center: posture bar chart + severity pie chart, Quick JQL filters, approval queue with deny, Pre-paste sanitizer, Audit trail + compliance export, Policy tab, and an in-app MCP & agents setup tab |
+| Technological implementation: genuine, non-trivial, not a single hard-coded path | 32 detectors with provider-specific remediation, in-memory pre-paste sanitizer + inline Sanitize & comment (UI + MCP/Rovo), audited false-positive dismiss + automatic alert-label cleanup, deterministic scoring with enterprise policy (four-eyes + strict medium mode), always-visible `jira:issueContext`, JQL-indexed `jira:entityProperty`, `jira:dashboardGadget`, native `jira:workflowValidator` transition enforcement, HMAC-signed gates with drift detection and step-by-step live verification, Markdown + JSON release attestations (UI + MCP/Rovo), 100-event filterable hash-chained audit, 215 tests across 17 suites, live triggers on any work item or page |
+| Design: complete, coherent product | Same verdict and language across the issue panel, always-visible right-sidebar issue context, project page, Jira dashboard gadget, JQL search, Jira workflow transitions, Confluence byline, Rovo agent and 9 MCP tools. The project page is a full release command center: posture bar chart + severity pie chart, Quick JQL filters, approval queue with deny, Pre-paste sanitizer, filterable 100-event Audit trail + compliance export, enterprise Policy tab, and an in-app MCP & agents setup tab |
 | Potential impact: real problem for a real audience | Secrets in Jira and Confluence become AI-readable context, and AI agents can now merge and deploy. ShipGate prevents leaks before paste, blocks unsafe Jira transitions natively, and puts a human-approved gate in the agent deploy path. |
 | Innovation | A release gate bound to live organisational context, enforced natively in Jira workflows and verified by coding agents over MCP or CI pipelines via signed `sg1` receipts, plus an open-source skill that makes any coding agent ask before it ships. Anyone can watch a signed gate fail closed in Jira: paste a secret after approval and **Check** (or a workflow transition) fails with `DRIFT_DETECTED` |
 | Presentation | Video script in section 6 shows the full loop in under 5 minutes |
@@ -90,14 +90,14 @@ Each project can tune its policy: the minimum score for "Ship ready", whether a 
 
 **How we built it**
 
-- 100% Forge (`Runs on Atlassian`, zero external egress). UI Kit 2 surfaces: a Jira issue panel, a Jira project page (with live release posture `BarChart`, severity `PieChart`, and Quick JQL filters), a Jira dashboard gadget (`jira:dashboardGadget`), and a Confluence byline item.
+- 100% Forge (`Runs on Atlassian`, zero external egress). UI Kit 2 surfaces: a Jira issue panel (with inline **Sanitize & comment** and **Dismiss** false-positive workflow), an always-visible Jira right-sidebar `jira:issueContext` glance, a Jira project page (with live release posture `BarChart`, severity `PieChart`, Quick JQL filters, and 100-event filterable Audit trail), a Jira dashboard gadget (`jira:dashboardGadget`), and a Confluence byline item.
 - Native `jira:entityProperty` indexing (`shipgateVerdict`, `shipgateScore`, `shipgateOpenSecrets`, `shipgateActiveGates`) for zero-secret JQL search across projects.
 - Two native `jira:workflowValidator` modules that enforce secret hygiene and approved release gates directly on Jira transitions.
-- Jira and Confluence triggers for automatic scanning, plus a scheduled `report:personal-data` erasure trigger.
+- Jira and Confluence triggers for automatic scanning (plus automatic removal of `shipgate-secret-alert` once resolved), plus a scheduled `report:personal-data` erasure trigger covering rotated, dismissed, gate, and audit actors.
 - A `rovo:agent`, a `rovo:skill`, and nine `action`s, exposed to external agents through `rovo:mcp`.
 - Forge KVS for state, and Forge secret storage for a per-installation master key. Fingerprint and signing keys are derived from it.
 - Teamwork Graph curated queries for page owners and linked pull requests, with graceful degradation to Jira and Confluence REST.
-- The core engines (scanner, sanitizer, scoring, policy, gates, attestations, audit, personal data erasure) are pure TypeScript with 207 tests across 16 suites. The same `skills/shipgate-preflight` folder is both the Forge skill and an open-source skill for Claude Code, Cursor and Kiro, complemented by `tools/inspect-receipt.mjs` and CI workflow templates.
+- The core engines (scanner, sanitizer, scoring, enterprise policy with four-eyes and strict-medium toggles, gates, attestations, audit, personal data erasure) are pure TypeScript with 215 tests across 17 suites. The same `skills/shipgate-preflight` folder is both the Forge skill and an open-source skill for Claude Code, Cursor and Kiro, complemented by `tools/inspect-receipt.mjs` and CI workflow templates.
 
 **Challenges we ran into**
 
@@ -129,7 +129,7 @@ Each project can tune its policy: the minimum score for "Ship ready", whether a 
 
 ShipGate is a Forge app (`manifest.yml`, runtime `nodejs24.x`, eligible for *Runs on Atlassian*). It uses these modules:
 
-- `jira:issuePanel`, `jira:projectPage`, `jira:dashboardGadget` and `confluence:contentBylineItem` (UI Kit 2).
+- `jira:issuePanel`, `jira:issueContext`, `jira:projectPage`, `jira:dashboardGadget` and `confluence:contentBylineItem` (UI Kit 2).
 - `jira:entityProperty` (zero-secret JQL indexing for `shipgateVerdict`, `shipgateScore`, `shipgateOpenSecrets`, `shipgateActiveGates`).
 - `jira:workflowValidator` (two transition validators enforcing secret hygiene and Ship Ready + approved gates).
 - `trigger` on Jira issue and Confluence page events, plus `scheduledTrigger` for Atlassian personal data reporting.

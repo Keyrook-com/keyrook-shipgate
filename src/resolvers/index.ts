@@ -54,8 +54,9 @@ function define(name: string, handler: (payload: Record<string, unknown>, contex
   });
 }
 
-// Jira issue panel
+// Jira issue panel & right sidebar issue context
 define('getIssueState', (_payload, context) => shipgate.issuePanelState(issueKeyOf(context), caller(context)));
+define('getIssueContext', (_payload, context) => shipgate.issueContextSummary(issueKeyOf(context), caller(context)));
 define('requestGate', (payload, context) =>
   shipgate.requestGate(
     { issueKey: issueKeyOf(context), scope: payload.scope, ttlMinutes: payload.ttlMinutes, maxUses: payload.maxUses },
@@ -68,6 +69,15 @@ define('revokeGate', (payload, context) =>
 );
 define('markRotated', (payload, context) =>
   shipgate.markFindingRotated({ issueKey: issueKeyOf(context), findingId: payload.findingId, locationRef: payload.locationRef }, caller(context)),
+);
+define('dismissFinding', (payload, context) =>
+  shipgate.dismissFinding(
+    { issueKey: issueKeyOf(context), findingId: payload.findingId, locationRef: payload.locationRef, reason: payload.reason },
+    caller(context),
+  ),
+);
+define('postSanitizedComment', (payload, context) =>
+  shipgate.postSanitizedComment({ issueKey: issueKeyOf(context), text: payload.text }, caller(context)),
 );
 define('verifyReceipt', (payload, context) =>
   shipgate.inspectGate({ issueKey: issueKeyOf(context), gateId: payload.gateId, receipt: payload.receipt }, caller(context)),
@@ -107,6 +117,9 @@ define('getPageState', async (_payload, context) => {
 });
 define('markPageRotated', (payload, context) =>
   shipgate.markFindingRotated({ pageId: pageIdOf(context), findingId: payload.findingId }, caller(context)),
+);
+define('dismissPageFinding', (payload, context) =>
+  shipgate.dismissFinding({ pageId: pageIdOf(context), findingId: payload.findingId, reason: payload.reason }, caller(context)),
 );
 
 export const handler = resolver.getDefinitions();
