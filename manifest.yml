@@ -100,9 +100,12 @@ modules:
 
   action:
     - key: evaluate-release-readiness
-      name: Evaluate release readiness
+      name: "ShipGate: Evaluate release readiness"
       function: evaluate-fn
       actionVerb: GET
+      config:
+        resource: automation-config
+        render: native
       description: >-
         Decides whether a Jira work item is safe to ship. Rescans it and its linked Confluence pages for leaked
         secrets, checks blockers, doc ownership and sign-off, and returns a 0-100 Ship Confidence score, a verdict,
@@ -143,9 +146,12 @@ modules:
         outputType: OBJECT
         outputDomain: shipgate
     - key: scan-issue-and-docs
-      name: Scan for leaked secrets
+      name: "ShipGate: Scan for leaked secrets"
       function: scan-fn
       actionVerb: TRIGGER
+      config:
+        resource: automation-config
+        render: native
       description: >-
         Runs a live secret scan of a Jira work item (summary, description, comments) and its linked Confluence pages,
         or of a single Confluence page, stores only masked findings, and returns them.
@@ -276,9 +282,12 @@ modules:
           required: false
           description: Jira project key such as SHIP. Defaults to the project of the work item in view.
     - key: sanitize-before-post
-      name: Sanitize text before posting
+      name: "ShipGate: Sanitize text before posting"
       function: sanitize-action-fn
       actionVerb: GET
+      config:
+        resource: automation-config
+        render: native
       description: >-
         Scrubs exposed credentials from a draft log, stack trace, or config snippet in memory and returns redacted
         text safe to paste into Jira or Confluence. Nothing is stored.
@@ -310,9 +319,12 @@ modules:
         outputType: OBJECT
         outputDomain: shipgate
     - key: export-release-attestation
-      name: Export release attestation
+      name: "ShipGate: Export release attestation"
       function: attest-action-fn
       actionVerb: GET
+      config:
+        resource: automation-config
+        render: native
       description: >-
         Builds a copy-ready Markdown and JSON release attestation for a Jira work item or compliance snapshot for a
         project, with Ship Confidence, masked findings, gate status and SHA-256 audit chain head.
@@ -490,6 +502,8 @@ resources:
     path: src/frontend/release-macro.tsx
   - key: dashboard-gadget
     path: src/frontend/dashboard-gadget.tsx
+  - key: automation-config
+    path: src/frontend/automation-config.tsx
   - key: icons
     path: static/icons
 

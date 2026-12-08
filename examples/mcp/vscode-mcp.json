@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "shipgate": {
+      "type": "http",
+      "url": "https://mcp.atlassian.com/forge/117ce2f5-4439-43e0-a658-e4bd1fbd51d0"
+    }
+  }
+}

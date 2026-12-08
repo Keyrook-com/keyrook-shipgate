@@ -158,7 +158,10 @@ describe('v3.6.0 Confluence native macro, dynamic byline, and Automation outputs
 
     await approveGate({ issueKey: 'SHIP-364', scope: 'prod-release', ttlMinutes: 60, maxUses: 2 }, LEAD, T0);
     const macro = await confluenceMacroState('ship-364', LEAD, T0 + 1);
+    expect(macro.mode).toBe('issue');
+    if (macro.mode !== 'issue') throw new Error('expected issue mode');
     expect(macro).toMatchObject({
+      mode: 'issue',
       issueKey: 'SHIP-364',
       verdict: 'SHIP_READY',
       score: 100,

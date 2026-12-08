@@ -1120,49 +1120,71 @@ export async function listAccessibleProjects(caller: Caller): Promise<Array<{ ke
   return projects.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Live release readiness & attestation card payload for the Confluence native macro. */
-export async function confluenceMacroState(issueKeyInput: unknown, caller: Caller, now = Date.now()) {
+/** Live release readiness (work item) or security hygiene (project) card payload for the Confluence native macro. */
+export async function confluenceMacroState(targetInput: unknown, caller: Caller, now = Date.now()) {
   requireUser(caller);
-  const raw = typeof issueKeyInput === 'string' ? issueKeyInput.trim().toUpperCase() : '';
-  const issueKey = requireIssueKey(raw);
-  const evaluation = await evaluate(issueKey, caller, now);
-  const audit = await store.listAudit(evaluation.issue.projectKey, 100);
-  const auditChain = verifyAuditChain([...audit].reverse());
-  const open = openFindings(evaluation.findings);
-  const blockingSevs = toShipPolicy(evaluation.policy).blockingSeverities;
-  const activeValid = evaluation.gates.filter((g) => g.check.valid);
-  const topGate = activeValid[0] ?? null;
-  return {
-    issueKey: evaluation.issue.key,
-    summary: evaluation.issue.summary,
-    status: evaluation.issue.status,
-    projectKey: evaluation.issue.projectKey,
-    score: evaluation.assessment.score,
-    verdict: evaluation.assessment.verdict,
-    minShipScore: evaluation.policy.minShipScore,
-    reasons: evaluation.assessment.reasons,
-    openSecrets: open.length,
-    blockingSecrets: open.filter((f) => blockingSevs.includes(f.severity)).length,
-    unresolvedBlockers: evaluation.assessment.counts.unresolvedBlockers,
-    linkedDocs: evaluation.docs.length,
-    activeGates: activeValid.length,
-    pendingGates: evaluation.pending.length,
-    activeGate: topGate
-      ? {
-          gateId: topGate.gateId,
-          scope: topGate.scope,
-          expiresAt: topGate.expiresAt,
-          remainingUses: Math.max(0, topGate.maxUses - topGate.usesConsumed),
-          approverAccountId: topGate.approverAccountId,
-        }
-      : null,
-    twgStatus: evaluation.assessment.twgStatus,
-    auditChainOk: auditChain.ok,
-    auditCount: audit.length,
-    auditHeadHash: audit[0]?.hash ? audit[0].hash.slice(0, 12) : null,
-    contextHash: evaluation.assessment.contextHash.slice(0, 12),
-    evaluatedAt: evaluation.evaluatedAt,
-  };
+  const raw = typeof targetInput === 'string' ? targetInput.trim().toUpperCase() : '';
+  if (isIssueKey(raw)) {
+    const evaluation = await evaluate(raw, caller, now);
+    const audit = await store.listAudit(evaluation.issue.projectKey, 100);
+    const auditChain = verifyAuditChain([...audit].reverse());
+    const open = openFindings(evaluation.findings);
+    const blockingSevs = toShipPolicy(evaluation.policy).blockingSeverities;
+    const activeValid = evaluation.gates.filter((g) => g.check.valid);
+    const topGate = activeValid[0] ?? null;
+    return {
+      mode: 'issue' as const,
+      issueKey: evaluation.issue.key,
+      summary: evaluation.issue.summary,
+      status: evaluation.issue.status,
+      projectKey: evaluation.issue.projectKey,
+      score: evaluation.assessment.score,
+      verdict: evaluation.assessment.verdict,
+      minShipScore: evaluation.policy.minShipScore,
+      reasons: evaluation.assessment.reasons,
+      openSecrets: open.length,
+      blockingSecrets: open.filter((f) => blockingSevs.includes(f.severity)).length,
+      unresolvedBlockers: evaluation.assessment.counts.unresolvedBlockers,
+      linkedDocs: evaluation.docs.length,
+      activeGates: activeValid.length,
+      pendingGates: evaluation.pending.length,
+      activeGate: topGate
+        ? {
+            gateId: topGate.gateId,
+            scope: topGate.scope,
+            expiresAt: topGate.expiresAt,
+            remainingUses: Math.max(0, topGate.maxUses - topGate.usesConsumed),
+            approverAccountId: topGate.approverAccountId,
+          }
+        : null,
+      twgStatus: evaluation.assessment.twgStatus,
+      auditChainOk: auditChain.ok,
+      auditCount: audit.length,
+      auditHeadHash: audit[0]?.hash ? audit[0].hash.slice(0, 12) : null,
+      contextHash: evaluation.assessment.contextHash.slice(0, 12),
+      evaluatedAt: evaluation.evaluatedAt,
+    };
+  }
+  if (PROJECT_KEY.test(raw)) {
+    const overview = await projectOverview(raw, caller, now);
+    return {
+      mode: 'project' as const,
+      projectKey: overview.summary.projectKey,
+      hygieneScore: overview.summary.hygieneScore,
+      issuesScanned: overview.summary.issuesScanned,
+      issuesWithOpenFindings: overview.summary.issuesWithOpenFindings,
+      openFindings: overview.summary.openFindings,
+      rotatedFindings: overview.summary.rotatedFindings,
+      dismissedFindings: overview.summary.dismissedFindings,
+      gates: overview.summary.gates,
+      auditChainOk: overview.auditChain.ok,
+      auditCount: overview.audit.length,
+      auditHeadHash: overview.audit[0]?.hash ? overview.audit[0].hash.slice(0, 12) : null,
+      riskiestIssues: overview.summary.riskiestIssues.slice(0, 3),
+      evaluatedAt: now,
+    };
+  }
+  throw new ShipGateError('INVALID_INPUT', 'Enter a Jira work item key (like PLAT-33510) or project key (like PLAT)');
 }
 
 /** Fast dynamic Confluence byline label driven by stored scan findings (no extra Confluence API call). */

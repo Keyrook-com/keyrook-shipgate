@@ -4,7 +4,7 @@
 
 [![Runs on Atlassian](https://img.shields.io/badge/Runs%20on%20Atlassian-Eligible-0052CC?style=flat-square)](PRIVACY.md)
 [![MCP & Rovo Tools](https://img.shields.io/badge/Atlassian%20MCP%20%26%20Rovo-9%20Tools-6554C0?style=flat-square)](#connect-a-coding-agent-over-mcp)
-[![Tests](https://img.shields.io/badge/Vitest-233%20Passing-00875A?style=flat-square)](#develop-and-test)
+[![Tests](https://img.shields.io/badge/Vitest-237%20Passing-00875A?style=flat-square)](#develop-and-test)
 [![Zero Raw Secrets](https://img.shields.io/badge/Storage-Zero%20Raw%20Secrets-DE350B?style=flat-square)](#security-model)
 [![License: MIT](https://img.shields.io/badge/License-MIT-172B4D?style=flat-square)](LICENSE)
 
@@ -122,12 +122,12 @@ Click **Export attestation** on a work item, **Export compliance report** in the
 | Jira Dashboards | `jira:dashboardGadget` | **ShipGate: Secret & Release Hygiene** gadget with project selector, live hygiene score, open secrets by severity, active/pending gates, top 3 riskiest items, audit chain verification badge, and JQL links. |
 | Jira JQL search | `jira:entityProperty` | Zero-secret issue property (`shipgate-readiness`) indexed into JQL: `shipgateVerdict`, `shipgateScore`, `shipgateOpenSecrets`, `shipgateActiveGates`. |
 | Jira workflow transitions | `jira:workflowValidator` | Two native transition validators (**ShipGate: Block Exposed Secrets** across Jira + linked Confluence pages, and **ShipGate: Require Ship Ready & Approved Gate**) enforcing policy inside Jira workflows, fail-closed. |
-| Jira Automation | `automation:actionProvider` | Four native Jira Automation actions (`evaluate-release-readiness`, `scan-issue-and-docs`, `sanitize-before-post`, `export-release-attestation`) returning typed Smart Values (`verdict`, `shipConfidence`, `openSecrets`, `sanitizedText`). |
+| Jira Automation | `automation:actionProvider` | Four native Jira Automation actions (`ShipGate: Evaluate release readiness`, `ShipGate: Scan work item and linked docs`, `ShipGate: Sanitize text before posting`, `ShipGate: Export release attestation`) with an interactive UI Kit 2 config form and typed Smart Values (`verdict`, `shipConfidence`, `openSecrets`, `sanitizedText`). |
 | Confluence page (byline) | `confluence:contentBylineItem` + `dynamicProperties` | Dynamic page header badge (`ShipGate: N secrets` or `ShipGate: Clean`) plus popup with **Mark rotated**, **Dismiss**, rotation steps, and an inline **Sanitize draft** tab. |
-| Confluence page (macro) | `macro` (`render: native`, `config: true`) | **ShipGate: Release Readiness** macro embedded directly inside Confluence runbooks, release notes, or change requests showing live Jira Ship Confidence, open secrets, active gate, Teamwork Graph status, and SHA-256 audit head. |
+| Confluence page (macro) | `macro` (`render: native`, `config: true`) | Dual-mode **ShipGate: Release Readiness** macro embedded inside Confluence runbooks, release notes, or space homepages: pass a work item key (`PLAT-33510`) for a live release readiness card or a project key (`PLAT`) for a live project hygiene dashboard. |
 | Rovo | `rovo:agent` **ShipGate Guardian** + `rovo:skill` **shipgate-preflight** + 9 `action`s | "Is this work item safe to ship right now?" The agent evaluates live context, scrubs drafts, exports attestations, requests gates, and never approves one. |
-| Any MCP client | `rovo:mcp` | All 9 tools over Atlassian MCP for Claude Code, Cursor, Kiro and other coding agents. |
-| Coding agents & CI | [`skills/shipgate-preflight/SKILL.md`](skills/shipgate-preflight/SKILL.md) + [`tools/inspect-receipt.mjs`](tools/inspect-receipt.mjs) | Open-source MIT agent skill for release preflight plus zero-dependency CI receipt inspector and GitHub Actions / Bitbucket Pipelines templates. |
+| Any MCP client | `rovo:mcp` | All 9 tools over Atlassian MCP for Claude Code, Cursor, VS Code/Copilot, Kiro, and other coding agents (ready-to-use configs in [`examples/mcp/`](examples/mcp/)). |
+| Coding agents & CI | [`skills/shipgate-preflight/SKILL.md`](skills/shipgate-preflight/SKILL.md) + [`examples/mcp/`](examples/mcp/) + [`tools/inspect-receipt.mjs`](tools/inspect-receipt.mjs) | Open-source MIT agent skill for release preflight, copy-paste MCP client configs, zero-dependency CI receipt inspector, and GitHub Actions / Bitbucket Pipelines templates. |
 
 The nine Rovo and MCP tools are: `evaluate-release-readiness`, `scan-issue-and-docs`, `request-release-gate`, `verify-release-gate`, `consume-release-gate`, `revoke-release-gate`, `review-project-release-hygiene`, `sanitize-before-post`, and `export-release-attestation`.
 
@@ -150,7 +150,7 @@ ShipGate needs Jira and works with Confluence. It is one installation that cover
 9. Add a comment with the made-up value `SMOKE_TEST_TOKEN=Rk7mQ2vX9pL4tW8z`, then click **Check** on the gate again. It now fails closed with **DRIFT_DETECTED**: the signature is still genuine, but a new secret appeared after approval.
 10. Click **Export attestation** in the issue panel to copy a Markdown or JSON release attestation, then click **Revoke** on the gate with a reason. Open the project's **ShipGate -> Audit trail** tab to verify the hash chain and try **Export compliance report**, or open **Pre-paste sanitizer** and click **Load synthetic sample -> Sanitize text**.
 11. Try **Quick JQL filters** in the **Riskiest work items** tab (such as `shipgateVerdict = "BLOCKED_SECRETS"` or `shipgateOpenSecrets > 0`), pin **ShipGate: Secret & Release Hygiene** onto a Jira Dashboard, or attach **ShipGate: Require Ship Ready & Approved Gate** to a workflow transition in **Project settings -> Workflows**.
-12. In Confluence, open any page to see the dynamic **ShipGate** byline (`Clean` or secret count) and try **Sanitize draft**, or type `/shipgate` to insert the live **ShipGate: Release Readiness** macro bound to your Jira work item. When you are done, delete the demo work item.
+12. In Confluence, open any page to see the dynamic **ShipGate** byline (`Clean` or secret count) and try **Sanitize draft**, or type `/shipgate` to insert the dual-mode **ShipGate: Release Readiness** macro bound to a Jira work item (`PLAT-33510`) or an entire Jira project (`PLAT`). When you are done, delete the demo work item.
 
 ## Connect a coding agent over MCP
 
@@ -162,7 +162,7 @@ ShipGate needs Jira and works with Confluence. It is one installation that cover
    ```
 
    Run `/mcp` in Claude Code, choose `shipgate`, then **Authenticate**. Pick your site on the consent screen and accept.
-   Any remote Streamable HTTP MCP client (Cursor, Kiro, and others) connects with the same URL and Atlassian OAuth 2.1 (verified end to end with Claude Code).
+   Any remote Streamable HTTP MCP client connects with the same URL and Atlassian OAuth 2.1 (verified end to end with Claude Code). Ready-to-copy client configs for Claude Code, Cursor, VS Code / GitHub Copilot, and Kiro live in [`examples/mcp/`](examples/mcp/).
 3. **Install the skill:** copy [`skills/shipgate-preflight/`](skills/shipgate-preflight) into your agent's skills folder, for example `~/.claude/skills/`. The agent then runs preflight checks, scrubs logs via `sanitize-before-post`, exports PR attestations via `export-release-attestation`, and consumes a lead-approved gate right before deploying or merging.
 
 Tool names can carry an environment suffix, for example `evaluate-release-readiness_development` in a development install. The skill refers to tools by their base names.
@@ -195,9 +195,9 @@ flowchart LR
 | `src/core/` | Pure, fully tested engines: secret scanner and 42 detectors with remediation, pre-paste sanitizer, Ship Confidence, project policy, gate engine (HMAC claims, receipts, verdicts, check steps), release attestation builder, audit hash chain, personal data erasure, text extraction (ADF and storage format). |
 | `src/services/` | Forge adapters: Jira (including JQL entity properties and project search), Confluence, Teamwork Graph calls, KVS storage, and the orchestration use cases that combine them. |
 | `src/actions/`, `src/resolvers/`, `src/triggers/`, `src/validators/` | Entry points for the 9 Rovo/MCP/Automation actions, UI Kit resolvers, product events, dynamic Confluence byline properties, and Jira workflow validators. |
-| `src/frontend/` | UI Kit 2 (`render: native`) surfaces: Jira issue panel, Jira right-sidebar issue context, Jira project page, Jira dashboard gadget, Confluence page byline, and Confluence Release Readiness macro. |
+| `src/frontend/` | UI Kit 2 (`render: native`) surfaces: Jira issue panel, Jira right-sidebar issue context, Jira project page, Jira dashboard gadget, Jira Automation action config form, Confluence page byline, and dual-mode Confluence Release Readiness macro. |
 | `skills/shipgate-preflight/` | The Forge `rovo:skill` and the open-source agent skill. One folder serves both. |
-| `tools/`, `examples/` | Zero-dependency `sg1` receipt inspector CLI and GitHub Actions / Bitbucket Pipelines workflow templates. |
+| `tools/`, `examples/` | Zero-dependency `sg1` receipt inspector CLI, ready-to-copy MCP client configs (`examples/mcp/`), and GitHub Actions / Bitbucket Pipelines workflow templates. |
 
 ## Security model
 
@@ -218,7 +218,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs the typecheck and the tests (233 tests across 18 test suites).
+`npm run check` runs the typecheck and the tests (237 tests across 19 test suites).
 
 ```bash
 forge lint

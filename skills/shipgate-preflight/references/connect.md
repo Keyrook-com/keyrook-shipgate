@@ -1,38 +1,88 @@
 # Connect a coding agent to ShipGate over Atlassian MCP
 
-ShipGate's Rovo actions are exposed as MCP tools through Atlassian's MCP endpoint for Forge apps:
+Keyrook ShipGate exposes all 9 release-safety and secret-firewall tools over Atlassian's hosted MCP endpoint for Forge apps (Streamable HTTP + Atlassian OAuth 2.1):
 
 ```
-https://mcp.atlassian.com/forge/<APP_ID>
+https://mcp.atlassian.com/forge/117ce2f5-4439-43e0-a658-e4bd1fbd51d0
 ```
 
-`<APP_ID>` is the UUID at the end of the app's `app.id` (`ari:cloud:ecosystem::app/<APP_ID>`). The ShipGate README lists it.
+Approval is intentionally **not** an MCP tool. Coding agents can evaluate readiness, scrub draft logs, export release attestations, request gates, and verify or consume human-approved gates, while only a Jira project admin can approve a gate inside Jira.
 
-## 1. Allow external access (site admin, once)
+## 1. Enable external MCP tools (site admin, once)
 
-External MCP access is off by default. In **Atlassian Administration → (your site) → Connected apps → keyrook-shipgate → Details → Tools**, click **Enable tools**. If the app is listed under both Jira and Confluence, enable it on each.
+External MCP access is off by default on every site. In **Atlassian Administration → (your site) → Connected apps → keyrook-shipgate → Details → Tools**, click **Enable tools**. If the app is listed under both Jira and Confluence, enable it on each.
 
-## 2. Add the server to your agent
+## 2. Connect your coding agent
 
-**Claude Code**
+Ready-to-copy client configs also live in [`examples/mcp/`](../../../examples/mcp).
+
+### Claude Code (verified end to end)
 
 ```bash
-claude mcp add --transport http shipgate https://mcp.atlassian.com/forge/<APP_ID>
+claude mcp add --transport http shipgate https://mcp.atlassian.com/forge/117ce2f5-4439-43e0-a658-e4bd1fbd51d0
 ```
 
-Then run `/mcp` inside Claude Code and finish the OAuth consent. You pick the site and approve the scopes there.
+Then run `/mcp` inside Claude Code, pick `shipgate`, click **Authenticate**, and accept the Atlassian OAuth 2.1 consent screen for your site.
 
-**Cursor / Kiro / other MCP clients:** add a remote Streamable HTTP MCP server with the same URL, then complete the Atlassian OAuth 2.1 flow (verified end to end with Claude Code).
+### Cursor (`~/.cursor/mcp.json` or `.cursor/mcp.json`)
 
-Tool names can carry an environment suffix, for example `evaluate-release-readiness_development` for a development install. Match tools by their base name.
+```json
+{
+  "mcpServers": {
+    "shipgate": {
+      "url": "https://mcp.atlassian.com/forge/117ce2f5-4439-43e0-a658-e4bd1fbd51d0"
+    }
+  }
+}
+```
 
-## 3. Install this skill
+### VS Code / GitHub Copilot (`.vscode/mcp.json`)
 
-Copy the `shipgate-preflight/` folder into your agent's skills directory, for example `~/.claude/skills/shipgate-preflight/` for Claude Code.
-The agent then runs the preflight on its own before deploys and merges.
+```json
+{
+  "servers": {
+    "shipgate": {
+      "type": "http",
+      "url": "https://mcp.atlassian.com/forge/117ce2f5-4439-43e0-a658-e4bd1fbd51d0"
+    }
+  }
+}
+```
 
-## 4. First call
+### Kiro (`.kiro/settings/mcp.json`)
 
-Open the ShipGate panel on any Jira work item once and allow access. After that, ask your agent:
+```json
+{
+  "mcpServers": {
+    "shipgate": {
+      "url": "https://mcp.atlassian.com/forge/117ce2f5-4439-43e0-a658-e4bd1fbd51d0"
+    }
+  }
+}
+```
 
-> Run the ShipGate preflight for SHIP-42 before deploying to staging.
+> **Note on environments:** Development installs append an environment suffix such as `_development` to tool names (for example `evaluate-release-readiness_development`). Match tools by their base name.
+
+## 3. Install the preflight skill
+
+Copy the `skills/shipgate-preflight/` folder into your agent's skills directory (for example `~/.claude/skills/shipgate-preflight/`). The agent will automatically run ShipGate preflight checks before deploys, releases, and AI-authored PR merges.
+
+## 4. Available MCP tools (9 total)
+
+| Tool | Access | Purpose |
+|---|---|---|
+| `evaluate-release-readiness` | Read only | Live Ship Confidence (0 to 100), verdict, masked findings, blockers, and next steps |
+| `scan-issue-and-docs` | Read only | Rescan a Jira work item + linked Confluence pages, or a single Confluence page |
+| `sanitize-before-post` | Read only | Scrub credentials across all 42 detectors in memory before posting to Jira or Confluence |
+| `export-release-attestation` | Read only | Generate copy-ready Markdown + JSON release or project compliance evidence |
+| `review-project-release-hygiene` | Read only | Project hygiene score, riskiest items, active/pending gates, and audit trail |
+| `request-release-gate` | Asks a human | File a pending gate request (`staging-deploy`, `prod-release`, `agent-pr-merge`) |
+| `verify-release-gate` | Read only | Run all 6 gate checks (HMAC signature, revocation, binding, expiry, uses, drift) without consuming |
+| `consume-release-gate` | Uses a valid gate | Verify and atomically spend one allowed deploy/merge use right before shipping |
+| `revoke-release-gate` | Kill switch | Immediately revoke a gate with an audited reason (approver or project admin only) |
+
+## 5. First call
+
+Open the **ShipGate** panel on any Jira work item once and allow access. Then ask your coding agent:
+
+> Run the ShipGate preflight for PLAT-33510 before deploying to staging.

@@ -1,0 +1,184 @@
+/**
+ * UI Kit 2 configuration form for ShipGate's Jira Automation actions
+ * (`automation:actionProvider`). Uses uncontrolled inputs + `view.submit` so
+ * admins can pass Jira smart values (e.g. `{{issue.key}}`, `{{comment.body}}`)
+ * cleanly without keystroke loss across the Forge bridge.
+ */
+import React, { useEffect, useRef, useState } from 'react';
+import { events, view } from '@forge/bridge';
+import ForgeReconciler, {
+  Code,
+  ErrorMessage,
+  Form,
+  HelperMessage,
+  Label,
+  Stack,
+  Text,
+  TextArea,
+  Textfield,
+  useForm,
+  useProductContext,
+} from '@forge/react';
+import { Loading, inputValue } from './shared';
+
+type FieldError = string | { message?: string } | undefined;
+
+interface AutomationExtension {
+  data?: {
+    inputs?: Record<string, string | undefined>;
+  };
+  errors?: {
+    invalidInputs?: Record<string, FieldError>;
+  };
+}
+
+function errorText(err: FieldError): string | undefined {
+  if (!err) return undefined;
+  return typeof err === 'string' ? err : err.message;
+}
+
+interface AutomationContext {
+  moduleKey?: string;
+  extension?: AutomationExtension;
+}
+
+type ActionKey = 'evaluate-release-readiness' | 'scan-issue-and-docs' | 'sanitize-before-post' | 'export-release-attestation';
+
+function defaultsFor(moduleKey: string, saved: Record<string, string | undefined>): Record<string, string> {
+  if (moduleKey === 'sanitize-before-post') {
+    return { text: saved.text ?? '{{comment.body}}' };
+  }
+  if (moduleKey === 'scan-issue-and-docs') {
+    return {
+      issueKey: saved.issueKey ?? '{{issue.key}}',
+      ...(saved.pageId ? { pageId: saved.pageId } : {}),
+    };
+  }
+  if (moduleKey === 'export-release-attestation') {
+    return {
+      issueKey: saved.issueKey ?? '{{issue.key}}',
+      ...(saved.projectKey ? { projectKey: saved.projectKey } : {}),
+    };
+  }
+  return { issueKey: saved.issueKey ?? '{{issue.key}}' };
+}
+
+function AutomationForm({ moduleKey, extension }: { moduleKey: ActionKey; extension: AutomationExtension | undefined }) {
+  const saved = extension?.data?.inputs ?? {};
+  const invalidInputs = extension?.errors?.invalidInputs ?? {};
+  const initial = defaultsFor(moduleKey, saved);
+  const { handleSubmit, register, getValues, getFieldId } = useForm<Record<string, string>>({ defaultValues: initial });
+  const [isValidating, setIsValidating] = useState(false);
+  const initialized = useRef(false);
+
+  useEffect(() => {
+    if (!initialized.current) {
+      initialized.current = true;
+      void view.submit(initial);
+    }
+  }, [initial]);
+
+  useEffect(() => {
+    const subscription = events.on('AUTOMATION_ACTION_VALIDATE_RULE_EVENT', (event?: { isValidating?: boolean }) => {
+      setIsValidating(Boolean(event?.isValidating));
+    });
+    return () => {
+      void subscription.then((sub) => sub.unsubscribe());
+    };
+  }, []);
+
+  const pushUpdate = (patch: Record<string, string>) => {
+    const merged: Record<string, string> = { ...getValues(), ...patch };
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(merged)) {
+      if (typeof v === 'string' && v.trim().length > 0) clean[k] = v;
+    }
+    void view.submit(clean);
+  };
+
+  const bindField = (name: string) => {
+    const reg = register(name);
+    return {
+      ...reg,
+      isDisabled: isValidating,
+      onChange: (event: unknown) => {
+        reg.onChange(event);
+        pushUpdate({ [name]: inputValue(event) });
+      },
+      onBlur: () => {
+        reg.onBlur();
+        pushUpdate({});
+      },
+    };
+  };
+
+  return (
+    <Form onSubmit={handleSubmit((data) => void view.submit(data))}>
+      <Stack space="space.200">
+        {moduleKey === 'sanitize-before-post' ? (
+          <Stack space="space.075">
+            <Label labelFor={getFieldId('text')}>Draft text to scrub (supports Jira smart values)</Label>
+            <TextArea
+              {...bindField('text')}
+              isMonospaced
+              minimumRows={3}
+              placeholder="{{comment.body}}"
+            />
+            {errorText(invalidInputs.text) ? <ErrorMessage>{errorText(invalidInputs.text)}</ErrorMessage> : null}
+            <HelperMessage>
+              Scrubs all 42 credential patterns in memory without storing raw secrets. Downstream smart values:{' '}
+              {'{{getShipgateSanitized.safeToPost}}'}, {'{{getShipgateSanitized.sanitizedText}}'}.
+            </HelperMessage>
+          </Stack>
+        ) : (
+          <Stack space="space.075">
+            <Label labelFor={getFieldId('issueKey')}>Work item key (supports Jira smart values)</Label>
+            <Textfield {...bindField('issueKey')} placeholder="{{issue.key}}" />
+            {errorText(invalidInputs.issueKey) ? <ErrorMessage>{errorText(invalidInputs.issueKey)}</ErrorMessage> : null}
+            <HelperMessage>
+              Leave as {'{{issue.key}}'} to check the triggering work item automatically, or enter a specific key like PLAT-33510.
+            </HelperMessage>
+          </Stack>
+        )}
+
+        {moduleKey === 'scan-issue-and-docs' ? (
+          <Stack space="space.075">
+            <Label labelFor={getFieldId('pageId')}>Confluence page ID (optional)</Label>
+            <Textfield {...bindField('pageId')} placeholder="Leave blank to scan the Jira work item & its linked pages" />
+            {errorText(invalidInputs.pageId) ? <ErrorMessage>{errorText(invalidInputs.pageId)}</ErrorMessage> : null}
+          </Stack>
+        ) : null}
+
+        {moduleKey === 'export-release-attestation' ? (
+          <Stack space="space.075">
+            <Label labelFor={getFieldId('projectKey')}>Project key for compliance snapshot (optional)</Label>
+            <Textfield {...bindField('projectKey')} placeholder="Leave blank for a work-item attestation" />
+            {errorText(invalidInputs.projectKey) ? <ErrorMessage>{errorText(invalidInputs.projectKey)}</ErrorMessage> : null}
+          </Stack>
+        ) : null}
+
+        {moduleKey === 'evaluate-release-readiness' ? (
+          <Text size="small" color="color.text.subtlest">
+            Outputs smart values: <Code>{'{{getShipgateReadiness.verdict}}'}</Code>,{' '}
+            <Code>{'{{getShipgateReadiness.shipConfidence}}'}</Code>,{' '}
+            <Code>{'{{getShipgateReadiness.openSecrets}}'}</Code>,{' '}
+            <Code>{'{{getShipgateReadiness.activeGates}}'}</Code>.
+          </Text>
+        ) : null}
+      </Stack>
+    </Form>
+  );
+}
+
+function AutomationConfig() {
+  const context = useProductContext() as AutomationContext | undefined;
+  if (!context) return <Loading label="Loading ShipGate action configuration…" />;
+  const moduleKey = (context.moduleKey ?? 'evaluate-release-readiness') as ActionKey;
+  return <AutomationForm moduleKey={moduleKey} extension={context.extension} />;
+}
+
+ForgeReconciler.render(
+  <React.StrictMode>
+    <AutomationConfig />
+  </React.StrictMode>,
+);
