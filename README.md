@@ -82,6 +82,8 @@ The verdict follows fixed rules, in order: any open critical or high secret give
 
 ![Native Jira JQL filtering by shipgateOpenSecrets](docs/images/jql-search.png)
 - **Jira Dashboard Gadget (`jira:dashboardGadget`):** add **ShipGate: Secret & Release Hygiene** to any Jira Dashboard and choose a project to track live hygiene score, open secrets by severity, active/pending gates, top 3 riskiest work items, SHA-256 audit chain integrity, and one-click JQL filters.
+
+![ShipGate: Secret and Release Hygiene Jira Dashboard Gadget](docs/images/dashboard-gadget.png)
 - **Per-project policy:** in the project page's **Policy** tab, project admins choose the minimum Ship Confidence (60, 70, 80 or 90), whether a linked runbook is required, whether ShipGate auto-comments a redacted alert on new leaks, and the default lifetime and uses of requested gates. Every change is audited.
 - **Teamwork Graph enrichment with graceful degradation:** ShipGate queries Teamwork Graph for Confluence page owners (`confluencePageOwners`) and linked pull requests (`jiraWorkItemLinkedExternalPullRequests`). When the graph is unavailable on a fresh or restricted site, ShipGate degrades transparently to Jira and Confluence REST data and labels the data source next to the score.
 
