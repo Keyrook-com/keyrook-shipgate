@@ -27,6 +27,7 @@ const SWEEPS: ReadonlyArray<{ prefix: string; kind: RecordKind }> = [
   { prefix: 'audit:', kind: 'audit' },
   { prefix: 'audit-head:', kind: 'audit' },
   { prefix: 'policy:', kind: 'policy' },
+  { prefix: 'release-decision:', kind: 'releaseDecision' },
 ];
 
 export interface PersonalDataReportResult {
@@ -47,6 +48,7 @@ export function auditScopeOfKey(key: string): string | null {
     case 'audit':
     case 'audit-head':
     case 'policy':
+    case 'release-decision':
       return second ?? null;
     case 'gate':
     case 'pending':

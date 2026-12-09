@@ -5,9 +5,11 @@
  * rolls per-issue ShipGate evaluations into a single fail-closed Go / No-Go
  * release verdict without storing or echoing raw secrets.
  */
-import type { ReleaseAttestation } from './attestation';
+import { canonicalJson, constantTimeEqual, hmacSha256Base64Url } from './crypto-utils';
+import { buildComplianceControls, type ReleaseAttestation } from './attestation';
 import type { ChainCheck } from './audit';
 import type { Verdict } from './context-engine';
+import { redactText } from './secret-scanner';
 
 export type ReleaseTrainVerdict = 'GO' | 'NO_GO_SECRETS' | 'NO_GO_DEPENDENCY' | 'NEEDS_SIGNOFF' | 'EMPTY';
 
@@ -212,13 +214,105 @@ export function summarizeReleaseTrain(input: {
   };
 }
 
+export type ReleaseDecisionOutcome = 'APPROVED_GO' | 'CONDITIONAL_GO';
+
+export interface ReleaseDecisionItemSnapshot {
+  issueKey: string;
+  verdict: Verdict;
+  score: number;
+  openSecrets: number;
+}
+
+export interface ReleaseDecisionRecord {
+  v: 1;
+  decisionId: string;
+  decisionNumber: number;
+  projectKey: string;
+  versionName: string;
+  outcome: ReleaseDecisionOutcome;
+  verdict: ReleaseTrainVerdict;
+  readinessScore: number;
+  totalIssues: number;
+  shipReadyIssues: number;
+  openSecrets: number;
+  blockingSecrets: number;
+  driftedGates: number;
+  truncated: boolean;
+  itemSnapshots: ReleaseDecisionItemSnapshot[];
+  rationale: string;
+  acknowledgedRisks: string;
+  signedBy: string;
+  signedAt: number;
+  auditHeadHash: string | null;
+  signature: string;
+  /** Set when a closed signer's account ID was erased by personal data reporting. */
+  erasedAt?: number;
+}
+
+const RELEASE_DECISION_DOMAIN = 'shipgate.release-decision.v1.';
+
+function decisionSigningPayload(record: Omit<ReleaseDecisionRecord, 'signature' | 'erasedAt'>): string {
+  return RELEASE_DECISION_DOMAIN + canonicalJson(record);
+}
+
+/** Cryptographically signs an immutable numbered Release-Train Go / Conditional-Go decision snapshot with HMAC-SHA256. */
+export function signReleaseDecision(
+  input: Omit<ReleaseDecisionRecord, 'v' | 'signature' | 'erasedAt'>,
+  key: string,
+): ReleaseDecisionRecord {
+  const base: Omit<ReleaseDecisionRecord, 'signature' | 'erasedAt'> = {
+    v: 1,
+    decisionId: input.decisionId,
+    decisionNumber: input.decisionNumber,
+    projectKey: input.projectKey,
+    versionName: input.versionName,
+    outcome: input.outcome,
+    verdict: input.verdict,
+    readinessScore: input.readinessScore,
+    totalIssues: input.totalIssues,
+    shipReadyIssues: input.shipReadyIssues,
+    openSecrets: input.openSecrets,
+    blockingSecrets: input.blockingSecrets,
+    driftedGates: input.driftedGates,
+    truncated: input.truncated,
+    itemSnapshots: [...input.itemSnapshots].sort((a, b) => a.issueKey.localeCompare(b.issueKey)),
+    rationale: redactText(input.rationale).trim().slice(0, 500) || 'Approved via ShipGate Release Train Gate',
+    acknowledgedRisks: redactText(input.acknowledgedRisks).trim().slice(0, 500),
+    signedBy: input.signedBy,
+    signedAt: input.signedAt,
+    auditHeadHash: input.auditHeadHash,
+  };
+  return {
+    ...base,
+    signature: hmacSha256Base64Url(key, decisionSigningPayload(base)),
+  };
+}
+
+/** Constant-time HMAC verification of a stored Release-Train Decision Record. */
+export function verifyReleaseDecision(record: ReleaseDecisionRecord, key: string): boolean {
+  if (record.erasedAt !== undefined) return false;
+  const { signature, erasedAt: _erased, ...base } = record;
+  try {
+    return constantTimeEqual(hmacSha256Base64Url(key, decisionSigningPayload(base)), signature);
+  } catch {
+    return false;
+  }
+}
+
 export function buildReleaseTrainAttestation(input: {
   report: ReleaseTrainReport;
   auditChain: ChainCheck;
   auditHeadHash: string | null;
+  latestDecision?: ReleaseDecisionRecord | null;
 }): ReleaseAttestation {
   const { report } = input;
   const generatedAt = new Date(report.evaluatedAt).toISOString();
+  const complianceControls = buildComplianceControls({
+    secretClean: report.counts.blockingSecrets === 0,
+    humanApproved: report.verdict === 'GO' || Boolean(input.latestDecision),
+    auditVerified: input.auditChain.ok,
+    dualApprovalUsed: false,
+  });
   const payload = {
     schema: 'keyrook-shipgate/release-train/v1',
     generatedAt,
@@ -232,6 +326,18 @@ export function buildReleaseTrainAttestation(input: {
     truncated: report.truncated,
     counts: report.counts,
     blockingReasons: report.blockingReasons,
+    complianceControls,
+    latestDecision: input.latestDecision
+      ? {
+          decisionNumber: input.latestDecision.decisionNumber,
+          decisionId: input.latestDecision.decisionId,
+          outcome: input.latestDecision.outcome,
+          signedAt: new Date(input.latestDecision.signedAt).toISOString(),
+          rationale: input.latestDecision.rationale,
+          acknowledgedRisks: input.latestDecision.acknowledgedRisks || null,
+          signaturePrefix: input.latestDecision.signature.slice(0, 16),
+        }
+      : null,
     items: report.items.map((item) => ({
       issueKey: item.issueKey,
       status: item.status,
@@ -255,7 +361,13 @@ export function buildReleaseTrainAttestation(input: {
     `- **Release Verdict:** \`${report.verdict}\` (**${report.readinessScore} / 100** average Ship Confidence)`,
     `- **Work Items:** ${report.counts.shipReady}/${report.totalIssues} Ship ready · ${report.counts.needsSignoff} needs sign-off · ${report.counts.blockedSecrets} blocked by secrets · ${report.counts.blockedDependency} blocked by dependencies`,
     `- **Secret Hygiene:** ${report.counts.openSecrets} open (${report.counts.blockingSecrets} blocking) · **Gates:** ${report.counts.activeGates} active, ${report.counts.driftedGates} drifted, ${report.counts.pendingGates} pending`,
+    ...(input.latestDecision
+      ? [
+          `- **Signed Decision Record:** \`#${input.latestDecision.decisionNumber}\` (\`${input.latestDecision.outcome}\`, signed \`${new Date(input.latestDecision.signedAt).toISOString()}\`, HMAC \`${input.latestDecision.signature.slice(0, 16)}\`)`,
+        ]
+      : []),
     `- **Audit Chain:** ${input.auditChain.ok ? `Verified (${input.auditChain.length} SHA-256 linked events${input.auditHeadHash ? `, head \`${input.auditHeadHash.slice(0, 16)}\`` : ''})` : 'Integrity check failed'}`,
+    `- **Compliance Mapping:** ${complianceControls.map((c) => `\`${c.control}\` (${c.status})`).join(' · ')}`,
     `- **Generated:** \`${generatedAt}\``,
   ];
 

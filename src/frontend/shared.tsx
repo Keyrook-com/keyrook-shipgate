@@ -231,6 +231,7 @@ const LOCATION_LABEL: Record<LocationKind, string> = {
   'jira-summary': 'Summary',
   'jira-description': 'Description',
   'jira-comment': 'Comment',
+  'jira-custom-field': 'Custom field',
   'confluence-page': 'Confluence page',
   text: 'Text',
 };

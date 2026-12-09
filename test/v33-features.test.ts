@@ -54,6 +54,7 @@ describe('v3.3.0 JQL entity property (shipgate-readiness)', () => {
     expect(fakeSite.getIssueProperty('SHIP-40')).toMatchObject({ verdict: 'NEEDS_SIGNOFF', openSecrets: 0, activeGates: 0 });
 
     const approved = await shipgate.approveGate({ issueKey: 'SHIP-40', scope: 'prod-release', ttlMinutes: 60, maxUses: 1 }, LEAD, T0 + 3);
+    if (approved.status !== 'APPROVED') throw new Error('expected APPROVED');
     expect(fakeSite.getIssueProperty('SHIP-40')).toMatchObject({ verdict: 'SHIP_READY', openSecrets: 0, activeGates: 1 });
     expect(Number(fakeSite.getIssueProperty('SHIP-40')?.score)).toBeGreaterThanOrEqual(70);
 
@@ -61,6 +62,7 @@ describe('v3.3.0 JQL entity property (shipgate-readiness)', () => {
     expect(fakeSite.getIssueProperty('SHIP-40')).toMatchObject({ verdict: 'NEEDS_SIGNOFF', openSecrets: 0, activeGates: 0 });
 
     const approved2 = await shipgate.approveGate({ issueKey: 'SHIP-40', scope: 'staging-deploy', ttlMinutes: 60, maxUses: 2 }, LEAD, T0 + 5);
+    if (approved2.status !== 'APPROVED') throw new Error('expected APPROVED');
     expect(fakeSite.getIssueProperty('SHIP-40')).toMatchObject({ verdict: 'SHIP_READY', activeGates: 1 });
 
     await shipgate.revokeGate({ issueKey: 'SHIP-40', gateId: approved2.gate.gateId, reason: 'rollback' }, LEAD, T0 + 6);

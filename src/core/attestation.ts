@@ -8,6 +8,71 @@ import type { StoredFinding } from './findings';
 import { formatDurationCompact, type GateView, type ProjectSummary } from './project-summary';
 import type { ProjectPolicy } from './policy';
 
+export interface ComplianceControlEvidence {
+  framework: 'SOC 2' | 'ISO 27001';
+  control: string;
+  title: string;
+  status: 'SATISFIED' | 'ACTION_REQUIRED';
+  evidence: string;
+}
+
+/** Maps live ShipGate posture onto SOC 2 (CC6.1, CC6.7, CC8.1) and ISO 27001 (A.8.24, A.8.32) audit controls. */
+export function buildComplianceControls(input: {
+  secretClean: boolean;
+  humanApproved: boolean;
+  auditVerified: boolean;
+  dualApprovalUsed?: boolean;
+}): ComplianceControlEvidence[] {
+  return [
+    {
+      framework: 'SOC 2',
+      control: 'SOC 2 CC6.1',
+      title: 'Logical access & secret exposure hygiene',
+      status: input.secretClean ? 'SATISFIED' : 'ACTION_REQUIRED',
+      evidence: input.secretClean
+        ? 'Zero unrotated blocking credentials detected; zero raw secrets persisted at rest.'
+        : 'Open exposed credential(s) require rotation before release.',
+    },
+    {
+      framework: 'SOC 2',
+      control: 'SOC 2 CC6.7',
+      title: 'Data residency & transmission protection',
+      status: 'SATISFIED',
+      evidence: 'Runs on Atlassian Forge with zero external egress and keyed HMAC-SHA256 fingerprints.',
+    },
+    {
+      framework: 'SOC 2',
+      control: 'SOC 2 CC8.1',
+      title: 'Authorized change management & segregation of duties',
+      status: input.humanApproved && input.auditVerified ? 'SATISFIED' : 'ACTION_REQUIRED',
+      evidence: input.humanApproved
+        ? input.dualApprovalUsed
+          ? 'Dual project-admin HMAC-SHA256 release gate active with verified SHA-256 audit chain.'
+          : 'Human project-admin HMAC-SHA256 release gate active; AI/MCP approval structurally excluded.'
+        : 'Requires active human project-admin sign-off before production change.',
+    },
+    {
+      framework: 'ISO 27001',
+      control: 'ISO 27001 A.8.24',
+      title: 'Cryptographic integrity & key management',
+      status: input.auditVerified ? 'SATISFIED' : 'ACTION_REQUIRED',
+      evidence: input.auditVerified
+        ? 'Per-installation Forge secret master key derives HMAC-SHA256 signing keys; SHA-256 audit chain verified.'
+        : 'Audit chain verification failed and requires investigation.',
+    },
+    {
+      framework: 'ISO 27001',
+      control: 'ISO 27001 A.8.32',
+      title: 'Change management verification & rollback evidence',
+      status: input.secretClean && input.humanApproved ? 'SATISFIED' : 'ACTION_REQUIRED',
+      evidence:
+        input.secretClean && input.humanApproved
+          ? 'Context-bound release readiness verified with drift detection and kill-switch revocation.'
+          : 'Release readiness blockers or missing sign-off prevent compliant change closure.',
+    },
+  ];
+}
+
 export interface ReleaseAttestation {
   generatedAt: string;
   markdown: string;
@@ -85,6 +150,12 @@ export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAtte
   const dismissedCount = input.findings.filter((f) => f.status === 'DISMISSED').length;
   const activeGate = input.gates.find((g) => g.lifecycle === 'ACTIVE' && g.check?.valid !== false) ?? null;
   const driftedGates = input.gates.filter((g) => g.lifecycle === 'ACTIVE' && g.check?.valid === false).length;
+  const complianceControls = buildComplianceControls({
+    secretClean: input.assessment.verdict !== 'BLOCKED_SECRETS',
+    humanApproved: Boolean(activeGate),
+    auditVerified: input.auditChain.ok,
+    dualApprovalUsed: Boolean(activeGate?.coApproverAccountId),
+  });
 
   const payload = {
     schema: 'keyrook-shipgate/attestation/v1',
@@ -101,6 +172,7 @@ export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAtte
       twgStatus: input.assessment.twgStatus,
       reasons: input.assessment.reasons,
     },
+    complianceControls,
     policy: input.policy,
     secrets: {
       open: openCount,
@@ -146,6 +218,7 @@ export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAtte
         ? `- **Release Gate:** None valid (${driftedGates} invalidated by context drift)`
         : `- **Release Gate:** None active`,
     `- **Audit Chain:** ${input.auditChain.ok ? `Verified (${input.auditChain.length} SHA-256 linked events${input.auditHeadHash ? `, head \`${input.auditHeadHash.slice(0, 16)}\`` : ''})` : 'Integrity check failed'}`,
+    `- **Compliance Mapping:** ${complianceControls.map((c) => `\`${c.control}\` (${c.status})`).join(' · ')}`,
     `- **Generated:** \`${generatedAt}\``,
   ];
 
@@ -167,6 +240,11 @@ export function buildProjectAttestation(input: ProjectAttestationInput): Release
   const generatedAt = iso(input.generatedAt);
   const headHash = input.audit[0]?.hash ?? null;
   const totalOpen = input.summary.openFindings.CRITICAL + input.summary.openFindings.HIGH + input.summary.openFindings.MEDIUM;
+  const complianceControls = buildComplianceControls({
+    secretClean: input.summary.openFindings.CRITICAL === 0 && input.summary.openFindings.HIGH === 0,
+    humanApproved: input.summary.gates.ACTIVE > 0,
+    auditVerified: input.auditChain.ok,
+  });
 
   const payload = {
     schema: 'keyrook-shipgate/project-attestation/v1',
@@ -181,6 +259,7 @@ export function buildProjectAttestation(input: ProjectAttestationInput): Release
     sla: input.summary.sla,
     gates: input.summary.gates,
     policy: input.policy,
+    complianceControls,
     auditChain: {
       verified: input.auditChain.ok,
       eventsChecked: input.auditChain.ok ? input.auditChain.length : 0,
@@ -195,8 +274,9 @@ export function buildProjectAttestation(input: ProjectAttestationInput): Release
     `- **Open Secrets:** ${totalOpen} (${input.summary.openFindings.CRITICAL} critical, ${input.summary.openFindings.HIGH} high, ${input.summary.openFindings.MEDIUM} medium) · **Rotated:** ${input.summary.rotatedFindings}${input.summary.dismissedFindings > 0 ? ` · **Dismissed:** ${input.summary.dismissedFindings}` : ''}`,
     `- **Remediation SLA:** MTTR \`${formatDurationCompact(input.summary.sla.meanTimeToRotateMs)}\`${input.summary.sla.rotatedSampleCount > 0 ? ` (${input.summary.sla.rotatedSampleCount} rotated)` : ''} · **Overdue open:** ${input.summary.sla.overdueOpen} (SLA: 1h Critical, 24h High, 72h Medium)`,
     `- **Release Gates:** ${input.summary.gates.ACTIVE} active, ${input.summary.gates.pending} pending, ${input.summary.gates.REVOKED} revoked, ${input.summary.gates.EXHAUSTED} used`,
-    `- **Policy:** min score \`${input.policy.minShipScore}\`, runbook required \`${input.policy.requireRunbook ? 'on' : 'off'}\`, auto-comment alert \`${input.policy.autoCommentOnLeak ? 'on' : 'off'}\`, four-eyes \`${input.policy.requireSeparateApprover ? 'on' : 'off'}\`, block medium \`${input.policy.blockOnMediumSecrets ? 'on' : 'off'}\`, allowlist \`${input.policy.allowlist.length}\`, custom prefixes \`${input.policy.customPrefixes.length}\``,
+    `- **Policy:** min score \`${input.policy.minShipScore}\`, runbook required \`${input.policy.requireRunbook ? 'on' : 'off'}\`, auto-comment alert \`${input.policy.autoCommentOnLeak ? 'on' : 'off'}\`, four-eyes \`${input.policy.requireSeparateApprover ? 'on' : 'off'}\`, dual prod quorum \`${input.policy.requireDualProdApproval ? 'on' : 'off'}\`, scope-drift guard \`${input.policy.invalidateOnScopeChange ? 'on' : 'off'}\`, compliance PII/PCI \`${input.policy.detectCompliancePii ? 'on' : 'off'}\`, block medium \`${input.policy.blockOnMediumSecrets ? 'on' : 'off'}\`, allowlist \`${input.policy.allowlist.length}\`, custom prefixes \`${input.policy.customPrefixes.length}\``,
     `- **Audit Chain:** ${input.auditChain.ok ? `Verified (${input.auditChain.length} SHA-256 linked events${headHash ? `, head \`${headHash.slice(0, 16)}\`` : ''})` : 'Integrity check failed'}`,
+    `- **Compliance Mapping:** ${complianceControls.map((c) => `\`${c.control}\` (${c.status})`).join(' · ')}`,
     `- **Generated:** \`${generatedAt}\``,
   ];
 

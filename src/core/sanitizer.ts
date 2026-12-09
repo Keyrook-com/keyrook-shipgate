@@ -42,7 +42,7 @@ export function placeholderTag(ruleId: string): string {
  */
 export function sanitizeDraftText(
   raw: string | null | undefined,
-  options?: { allowlist?: readonly string[]; customPrefixes?: readonly string[] },
+  options?: { allowlist?: readonly string[]; customPrefixes?: readonly string[]; includeCompliancePii?: boolean },
 ): SanitizeResult {
   if (!raw) {
     return {
@@ -56,9 +56,15 @@ export function sanitizeDraftText(
   }
   const allowlist = options?.allowlist;
   const customPrefixes = options?.customPrefixes;
-  const { spans, input, truncated } = findSecretSpans(raw, { allowlist, customPrefixes, maxChars: MAX_SANITIZE_CHARS });
+  const includeCompliancePii = options?.includeCompliancePii;
+  const { spans, input, truncated } = findSecretSpans(raw, {
+    allowlist,
+    customPrefixes,
+    includeCompliancePii,
+    maxChars: MAX_SANITIZE_CHARS,
+  });
   // Reuse scanText for the exact deduplicated finding summary & masked previews.
-  const scan = scanText(input, { location: { kind: 'text', ref: 'pre-paste' }, allowlist, customPrefixes });
+  const scan = scanText(input, { location: { kind: 'text', ref: 'pre-paste' }, allowlist, customPrefixes, includeCompliancePii });
 
   let sanitizedText = '';
   let cursor = 0;

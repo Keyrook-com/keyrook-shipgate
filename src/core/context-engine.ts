@@ -17,6 +17,13 @@ export interface OpenFinding {
   location: { kind: LocationKind; ref: string };
 }
 
+export interface ScopeBinding {
+  /** Zero-secret SHA-256 digest (first 16 hex chars) of the normalized Jira description. */
+  descriptionDigest: string;
+  /** Sorted Jira Fix Version names assigned to the work item. */
+  fixVersions: readonly string[];
+}
+
 export interface ReleaseContext {
   issueKey: string;
   issueStatusCategory: StatusCategory;
@@ -25,6 +32,8 @@ export interface ReleaseContext {
   signals: ContextSignals;
   twgStatus: TwgStatus;
   hasActiveApproval: boolean;
+  /** Optional scope binding folded into contextHash when Scope-Drift Guard is enabled. */
+  scopeBinding?: ScopeBinding;
   /** Epoch milliseconds; injected so scoring is reproducible. */
   now: number;
 }
@@ -97,6 +106,7 @@ export function computeContextHash(input: {
   issueKey: string;
   openFindings: readonly Pick<OpenFinding, 'id'>[];
   unresolvedBlockerKeys: readonly string[];
+  scopeBinding?: ScopeBinding;
 }): string {
   return sha256Hex(
     canonicalJson({
@@ -104,6 +114,12 @@ export function computeContextHash(input: {
       issueKey: input.issueKey,
       findings: [...new Set(input.openFindings.map((f) => f.id))].sort(),
       blockers: [...new Set(input.unresolvedBlockerKeys)].sort(),
+      ...(input.scopeBinding
+        ? {
+            descriptionDigest: input.scopeBinding.descriptionDigest,
+            fixVersions: [...new Set(input.scopeBinding.fixVersions)].sort(),
+          }
+        : {}),
     }),
   );
 }
@@ -232,6 +248,7 @@ export function assessRelease(context: ReleaseContext, policy: ShipPolicy = DEFA
       issueKey: context.issueKey,
       openFindings: context.openFindings,
       unresolvedBlockerKeys: unresolved.map((b) => b.key),
+      ...(context.scopeBinding ? { scopeBinding: context.scopeBinding } : {}),
     }),
     counts: {
       findings: findingCounts,

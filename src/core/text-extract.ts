@@ -70,9 +70,46 @@ export function adfToText(document: unknown): string {
 export interface RedactOptions {
   allowlist?: readonly string[];
   customPrefixes?: readonly string[];
+  includeCompliancePii?: boolean;
   fingerprintKey?: string;
   /** When set, only spans whose keyed fingerprint matches this value are redacted. */
   targetFingerprint?: string;
+}
+
+export interface CustomFieldText {
+  fieldKey: string;
+  text: string;
+  isAdf: boolean;
+}
+
+const MAX_CUSTOM_FIELDS = 30;
+const MAX_CUSTOM_FIELD_CHARS = 20_000;
+const CUSTOM_FIELD_KEY = /^customfield_\d{1,12}$/;
+
+/**
+ * Extracts scannable string or Atlassian Document Format (ADF) custom fields
+ * from a Jira work item's `fields` object (`customfield_*`). Non-text fields
+ * (story points, sprints, dropdown options, user pickers) are skipped cleanly.
+ */
+export function extractCustomFieldTexts(fields: Record<string, unknown> | undefined): CustomFieldText[] {
+  if (!fields || typeof fields !== 'object') return [];
+  const out: CustomFieldText[] = [];
+  for (const [key, value] of Object.entries(fields)) {
+    if (out.length >= MAX_CUSTOM_FIELDS) break;
+    if (!CUSTOM_FIELD_KEY.test(key) || value === null || value === undefined) continue;
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed.length >= 6) {
+        out.push({ fieldKey: key, text: trimmed.slice(0, MAX_CUSTOM_FIELD_CHARS), isAdf: false });
+      }
+    } else if (typeof value === 'object' && !Array.isArray(value) && (value as { type?: unknown }).type === 'doc') {
+      const text = adfToText(value);
+      if (text.length >= 6) {
+        out.push({ fieldKey: key, text: text.slice(0, MAX_CUSTOM_FIELD_CHARS), isAdf: true });
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -85,6 +122,7 @@ export function redactTextByFingerprint(text: string, options: RedactOptions = {
   const { spans, input } = findSecretSpans(text, {
     allowlist: options.allowlist,
     customPrefixes: options.customPrefixes,
+    ...(options.includeCompliancePii ? { includeCompliancePii: true } : {}),
     ...(options.fingerprintKey !== undefined ? { fingerprintKey: options.fingerprintKey } : {}),
   });
   const matched = options.targetFingerprint ? spans.filter((s) => s.fingerprint === options.targetFingerprint) : spans;
@@ -128,6 +166,7 @@ function redactSplitTextRun(nodes: unknown[], options: RedactOptions): { content
     const { spans } = findSecretSpans(joined, {
       allowlist: options.allowlist,
       customPrefixes: options.customPrefixes,
+      ...(options.includeCompliancePii ? { includeCompliancePii: true } : {}),
       ...(options.fingerprintKey !== undefined ? { fingerprintKey: options.fingerprintKey } : {}),
     });
     const matched = options.targetFingerprint ? spans.filter((s) => s.fingerprint === options.targetFingerprint) : spans;

@@ -27,6 +27,8 @@ export interface FakeIssue {
   assignee: string | null;
   labels: string[];
   links: unknown[];
+  fixVersions?: string[];
+  customFields?: Record<string, unknown>;
 }
 
 export interface FakePage {
@@ -60,6 +62,8 @@ class FakeSite {
   forbiddenProjects = new Set<string>();
   forbiddenEdits = new Set<string>();
   issueTypesByProject = new Map<string, Array<{ id: string; name: string; subtask?: boolean }>>();
+  versionsByProject = new Map<string, Array<{ id: string; name: string; released: boolean; archived?: boolean; releaseDate?: string }>>();
+  lastSearchJql: string | null = null;
   lastCreatedIssueType: unknown = undefined;
   projects: Array<{ key: string; name: string }> = [{ key: 'SHIP', name: 'ShipGate Test' }];
   canApprove = true;
@@ -77,6 +81,8 @@ class FakeSite {
     this.forbiddenProjects.clear();
     this.forbiddenEdits.clear();
     this.issueTypesByProject.clear();
+    this.versionsByProject.clear();
+    this.lastSearchJql = null;
     this.lastCreatedIssueType = undefined;
     this.projects = [{ key: 'SHIP', name: 'ShipGate Test' }];
     this.canApprove = true;
@@ -142,7 +148,9 @@ class FakeSite {
         assignee: issue.assignee ? { accountId: issue.assignee } : null,
         issuelinks: issue.links,
         labels: issue.labels,
+        fixVersions: (issue.fixVersions ?? []).map((name, idx) => ({ id: String(100 + idx), name })),
         project: { key: issue.key.split('-')[0] },
+        ...(issue.customFields ?? {}),
       },
     };
   }
@@ -170,11 +178,19 @@ class FakeSite {
     }
     if (resource === 'project' && key && sub === 'versions' && method === 'GET') {
       if (principal === 'user' && this.forbiddenProjects.has(key)) return response(403);
-      return response(200, []);
+      return response(200, this.versionsByProject.get(key) ?? []);
     }
     if (resource === 'search' && key === 'jql') {
-      const project = /project = "([^"]+)"/.exec(url.searchParams.get('jql') ?? '')?.[1];
-      const issues = [...this.issues.values()].filter((i) => i.key.startsWith(`${project}-`)).map((i) => ({ key: i.key }));
+      const jql = url.searchParams.get('jql') ?? '';
+      this.lastSearchJql = jql;
+      const project = /project = "([^"]+)"/.exec(jql)?.[1];
+      const fixVersion = /fixVersion = "([^"]+)"/.exec(jql)?.[1];
+      const maxResults = Number(url.searchParams.get('maxResults') ?? '50');
+      const issues = [...this.issues.values()]
+        .filter((i) => i.key.startsWith(`${project}-`))
+        .filter((i) => (!fixVersion ? true : (i.fixVersions ?? []).includes(fixVersion)))
+        .slice(0, Number.isFinite(maxResults) && maxResults > 0 ? maxResults : 50)
+        .map((i) => ({ key: i.key }));
       return response(200, { issues });
     }
     if (resource !== 'issue') return response(404);
@@ -203,6 +219,11 @@ class FakeSite {
       if (body.fields && typeof body.fields === 'object') {
         if (typeof body.fields.summary === 'string') issue.summary = body.fields.summary;
         if (body.fields.description !== undefined) issue.description = body.fields.description;
+        for (const [k, v] of Object.entries(body.fields as Record<string, unknown>)) {
+          if (k.startsWith('customfield_')) {
+            issue.customFields = { ...(issue.customFields ?? {}), [k]: v };
+          }
+        }
       }
       return response(204);
     }

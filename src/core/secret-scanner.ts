@@ -14,7 +14,7 @@ import { isValidCustomPrefix } from './policy';
 
 export type { Severity } from './detectors';
 
-export type LocationKind = 'jira-summary' | 'jira-description' | 'jira-comment' | 'confluence-page' | 'text';
+export type LocationKind = 'jira-summary' | 'jira-description' | 'jira-comment' | 'jira-custom-field' | 'confluence-page' | 'text';
 
 export interface ScanLocation {
   kind: LocationKind;
@@ -53,6 +53,8 @@ export interface ScanOptions {
   allowlist?: readonly string[];
   /** Organization-specific literal token prefixes (non-regex, e.g. `acme_sk_`) to detect alongside built-in rules. */
   customPrefixes?: readonly string[];
+  /** Opt-in compliance PII/PCI detectors (Luhn payment cards, US SSN, ISO Mod-97 IBAN); off by default. */
+  includeCompliancePii?: boolean;
 }
 
 export interface ScanResult {
@@ -75,6 +77,118 @@ const COMPILED: readonly CompiledDetector[] = DETECTORS.map((detector) => {
 });
 
 export const DETECTOR_COUNT = DETECTORS.length;
+
+function luhnValid(digits: string): boolean {
+  let sum = 0;
+  let alt = false;
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    let n = digits.charCodeAt(i) - 48;
+    if (n < 0 || n > 9) return false;
+    if (alt) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+    alt = !alt;
+  }
+  return sum % 10 === 0;
+}
+
+const KNOWN_TEST_CARDS = new Set([
+  '4242424242424242',
+  '4111111111111111',
+  '4000000000000002',
+  '4012888888881881',
+  '5555555555554444',
+  '5105105105105100',
+  '378282246310005',
+  '371449635398431',
+  '6011111111111117',
+]);
+
+const IBAN_LENGTHS: Readonly<Record<string, number>> = {
+  AT: 20, BE: 16, CH: 21, DE: 22, DK: 18, ES: 24, FI: 18, FR: 27, GB: 22, IE: 22, IT: 27, NL: 18, NO: 15, PL: 28, PT: 25, SE: 24,
+};
+
+function ibanMod97Valid(raw: string): boolean {
+  const compact = raw.replace(/\s+/g, '').toUpperCase();
+  const expectedLen = IBAN_LENGTHS[compact.slice(0, 2)];
+  if (!expectedLen || compact.length !== expectedLen) return false;
+  const rearranged = compact.slice(4) + compact.slice(0, 4);
+  let remainder = 0;
+  for (let i = 0; i < rearranged.length; i += 1) {
+    const code = rearranged.charCodeAt(i);
+    const chunk = code >= 65 && code <= 90 ? String(code - 55) : rearranged[i]!;
+    for (let j = 0; j < chunk.length; j += 1) {
+      remainder = (remainder * 10 + (chunk.charCodeAt(j) - 48)) % 97;
+    }
+  }
+  return remainder === 1;
+}
+
+/** Opt-in compliance PII/PCI detectors (enabled per project via Policy -> detectCompliancePii). */
+export const COMPLIANCE_PII_DETECTORS: readonly Detector[] = [
+  {
+    id: 'pci-payment-card',
+    name: 'Payment Card Number (PCI)',
+    severity: 'HIGH',
+    priority: 30,
+    pattern: /(?<![0-9-])((?:4[0-9]{3}|5[1-5][0-9]{2}|3[47][0-9]{2}|6(?:011|5[0-9]{2}))(?:[\s-]?[0-9]{4}){2,3}(?:[\s-]?[0-9]{1,3})?)(?![0-9-])/,
+    group: 1,
+    revealSuffix: true,
+    validate: (secret) => {
+      const digits = secret.replace(/[\s-]/g, '');
+      if (digits.length < 13 || digits.length > 19) return false;
+      if (KNOWN_TEST_CARDS.has(digits) || new Set(digits).size <= 3) return false;
+      return luhnValid(digits);
+    },
+    preview: (_masked, groups) => {
+      const digits = (groups[1] ?? '').replace(/[\s-]/g, '');
+      return `${digits.slice(0, 4)}****${digits.slice(-4)}`;
+    },
+    remediation: 'Redact this payment card number immediately (use Redact in Jira), notify your PCI compliance owner, and purge any downstream copies.',
+  },
+  {
+    id: 'pii-us-ssn',
+    name: 'US Social Security Number (PII)',
+    severity: 'HIGH',
+    priority: 32,
+    pattern: /\b(?:ssn|social[\s_-]*security(?:\s*(?:number|num|no|#))?)[\s:=#-]{1,6}(\d{3}-\d{2}-\d{4})\b/i,
+    group: 1,
+    revealSuffix: false,
+    validate: (secret) => {
+      const [area, group, serial] = secret.split('-');
+      if (!area || !group || !serial) return false;
+      const a = Number(area);
+      if (a === 0 || a === 666 || a >= 900) return false;
+      if (group === '00' || serial === '0000') return false;
+      if (secret === '123-45-6789') return false;
+      return true;
+    },
+    preview: (_masked, groups) => `***-**-${(groups[1] ?? '').slice(-4)}`,
+    remediation: 'Redact this Social Security Number immediately (use Redact in Jira) and log the PII exposure per your GDPR/CCPA/HIPAA incident procedure.',
+  },
+  {
+    id: 'pii-iban',
+    name: 'Bank Account IBAN (PII)',
+    severity: 'MEDIUM',
+    priority: 35,
+    pattern: /\b([A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,6}(?:[ ]?[A-Z0-9]{1,4})?)\b/,
+    group: 1,
+    revealSuffix: true,
+    validate: (secret) => ibanMod97Valid(secret),
+    preview: (_masked, groups) => {
+      const compact = (groups[1] ?? '').replace(/\s+/g, '');
+      return `${compact.slice(0, 4)}****${compact.slice(-4)}`;
+    },
+    remediation: 'Redact this IBAN from the ticket or page if banking details are not required for the workflow.',
+  },
+];
+
+const COMPILED_COMPLIANCE_PII: readonly CompiledDetector[] = COMPLIANCE_PII_DETECTORS.map((detector) => {
+  const flags = new Set([...detector.pattern.flags, 'g', 'd']);
+  return { detector, regex: new RegExp(detector.pattern.source, [...flags].join('')) };
+});
 
 /** Shannon entropy in bits per character. */
 export function shannonEntropy(value: string): number {
@@ -271,10 +385,12 @@ function collectCandidates(
   detectorIds?: readonly string[],
   allowlist?: readonly string[],
   customPrefixes?: readonly string[],
+  includeCompliancePii?: boolean,
 ): Candidate[] {
   const { clean, toOriginal } = stripInvisibleWithMap(text);
   const candidates: Candidate[] = [];
-  for (const compiled of COMPILED) {
+  const activeDetectors = includeCompliancePii ? [...COMPILED, ...COMPILED_COMPLIANCE_PII] : COMPILED;
+  for (const compiled of activeDetectors) {
     const { detector, regex } = compiled;
     if (detectorIds && !detectorIds.includes(detector.id)) continue;
     for (const match of clean.matchAll(regex)) {
@@ -333,6 +449,7 @@ export function findSecretSpans(
     detectorIds?: readonly string[];
     allowlist?: readonly string[];
     customPrefixes?: readonly string[];
+    includeCompliancePii?: boolean;
     fingerprintKey?: string;
     maxChars?: number;
   },
@@ -341,7 +458,7 @@ export function findSecretSpans(
   const truncated = text.length > limit;
   const input = truncated ? text.slice(0, limit) : text;
   const candidates = resolveOverlaps(
-    collectCandidates(input, options?.detectorIds, options?.allowlist, options?.customPrefixes),
+    collectCandidates(input, options?.detectorIds, options?.allowlist, options?.customPrefixes, options?.includeCompliancePii),
   );
   return {
     spans: candidates.map((c) => ({
@@ -360,11 +477,12 @@ function detectSpans(
   detectorIds?: readonly string[],
   allowlist?: readonly string[],
   customPrefixes?: readonly string[],
+  includeCompliancePii?: boolean,
 ): { candidates: Candidate[]; input: string; truncated: boolean } {
   const truncated = text.length > MAX_SCAN_CHARS;
   const input = truncated ? text.slice(0, MAX_SCAN_CHARS) : text;
   return {
-    candidates: resolveOverlaps(collectCandidates(input, detectorIds, allowlist, customPrefixes)),
+    candidates: resolveOverlaps(collectCandidates(input, detectorIds, allowlist, customPrefixes, includeCompliancePii)),
     input,
     truncated,
   };
@@ -379,7 +497,13 @@ function displayPreview(candidate: Candidate): string {
 
 export function scanText(text: string | null | undefined, options: ScanOptions): ScanResult {
   if (!text) return { findings: [], truncated: false, scannedChars: 0 };
-  const { candidates, input, truncated } = detectSpans(text, options.detectorIds, options.allowlist, options.customPrefixes);
+  const { candidates, input, truncated } = detectSpans(
+    text,
+    options.detectorIds,
+    options.allowlist,
+    options.customPrefixes,
+    options.includeCompliancePii,
+  );
   const algo: SecretFinding['fingerprintAlgo'] = options.fingerprintKey ? 'hmac-sha256' : 'sha256';
   const byId = new Map<string, SecretFinding>();
 

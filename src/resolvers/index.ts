@@ -111,13 +111,29 @@ define('denyGate', (payload, context) =>
 // Jira project page
 define('getProjectOverview', (_payload, context) => shipgate.projectOverview(projectKeyOf(context), caller(context)));
 define('getProjectAttestation', (_payload, context) => shipgate.projectAttestation(projectKeyOf(context), caller(context)));
-define('scanProject', (_payload, context) => shipgate.scanProject(projectKeyOf(context), caller(context)));
+define('scanProject', (payload, context) =>
+  shipgate.scanProject(projectKeyOf(context), caller(context), Date.now(), {
+    ...(typeof payload.mode === 'string' ? { mode: payload.mode as 'recent' | 'backfill-90d' | 'custom-jql' } : {}),
+    ...(typeof payload.customJql === 'string' ? { customJql: payload.customJql } : {}),
+  }),
+);
 define('seedDemo', (_payload, context) => shipgate.seedDemoIssue(projectKeyOf(context), caller(context)));
 define('saveProjectPolicy', (payload, context) => shipgate.saveProjectPolicy(projectKeyOf(context), payload.policy, caller(context)));
 define('testPolicyDraft', (payload, context) => shipgate.simulatePolicyDraft(payload, caller(context)));
 define('listProjectReleases', (_payload, context) => shipgate.listProjectReleases(projectKeyOf(context), caller(context)));
 define('evaluateReleaseVersion', (payload, context) =>
   shipgate.evaluateReleaseVersion({ projectKey: projectKeyOf(context), versionName: payload.versionName }, caller(context)),
+);
+define('signReleaseDecision', (payload, context) =>
+  shipgate.signReleaseDecisionRecord(
+    {
+      projectKey: projectKeyOf(context),
+      versionName: payload.versionName,
+      rationale: payload.rationale,
+      acknowledgedRisks: payload.acknowledgedRisks,
+    },
+    caller(context),
+  ),
 );
 define('sanitizeDraft', (payload, context) => {
   const issueKey = issueKeyOf(context);

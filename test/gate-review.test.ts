@@ -117,7 +117,9 @@ describe('denying a gate request', () => {
 describe('checking a gate or receipt in the issue panel', () => {
   async function approved(key: string, at = T0) {
     cleanIssue(key);
-    return approveGate({ issueKey: key, scope: 'prod-release', ttlMinutes: 30, maxUses: 2 }, LEAD, at);
+    const res = await approveGate({ issueKey: key, scope: 'prod-release', ttlMinutes: 30, maxUses: 2 }, LEAD, at);
+    if (res.status !== 'APPROVED') throw new Error('expected APPROVED');
+    return res;
   }
 
   it('verifies a gate by id without using it, and audits the check', async () => {
@@ -204,7 +206,9 @@ describe('project policy in the service', () => {
 
   it('changes the verdict, not the gate', async () => {
     fakeSite.addIssue({ key: 'SHIP-20' }); // no runbook: 85 once a gate is approved
-    const { gate } = await approveGate({ issueKey: 'SHIP-20', scope: 'staging-deploy', ttlMinutes: 30, maxUses: 1 }, LEAD, T0);
+    const res = await approveGate({ issueKey: 'SHIP-20', scope: 'staging-deploy', ttlMinutes: 30, maxUses: 1 }, LEAD, T0);
+    if (res.status !== 'APPROVED') throw new Error('expected APPROVED');
+    const { gate } = res;
     expect((await evaluate('SHIP-20', DEV, T0 + 1)).assessment).toMatchObject({ score: 85, verdict: 'SHIP_READY' });
 
     await saveProjectPolicy('SHIP', { ...strict, defaultTtlMinutes: 60, defaultMaxUses: 1 }, LEAD, T0 + 2);

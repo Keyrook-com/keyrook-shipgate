@@ -92,6 +92,7 @@ describe('v3.15.0 Security Hardening (IDOR, Cross-Project Escalation, Scope Lock
       LEAD,
       T0,
     );
+    if (approved.status !== 'APPROVED') throw new Error('expected APPROVED');
 
     // Attempting to consume a staging-deploy gate for prod-release MUST fail closed and preserve uses.
     const wrongScope = await checkGate(
@@ -165,6 +166,7 @@ describe('v3.15.0 Explainable Drift Diff, Zero-Knowledge Blast Radius & Prompt-I
   it('explains exactly what changed since approval on DRIFT_DETECTED without leaking raw secrets', async () => {
     fakeSite.addIssue({ key: 'SHIP-50', description: adf('Clean checkout deployment') });
     const approved = await approveGate({ issueKey: 'SHIP-50', scope: 'prod-release', ttlMinutes: 60, maxUses: 1 }, LEAD, T0);
+    if (approved.status !== 'APPROVED') throw new Error('expected APPROVED');
 
     // Leak a new credential in a comment AFTER approval
     const leaked = `ghp_${r(36)}`;

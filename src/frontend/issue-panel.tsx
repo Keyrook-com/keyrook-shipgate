@@ -38,7 +38,7 @@ import ForgeReconciler, {
 } from '@forge/react';
 import type { ReleaseAttestation } from '../core/attestation';
 import type { SanitizeResult } from '../core/sanitizer';
-import type { inspectGate, issuePanelState } from '../services/shipgate';
+import type { ApproveGateResult, inspectGate, issuePanelState } from '../services/shipgate';
 import {
   AttestationModal,
   DETECTOR_COUNT,
@@ -126,7 +126,9 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
   const where = (f: Finding) =>
     f.location.kind === 'confluence-page'
       ? `${docTitle(f.location.ref)}, line ${f.line}`
-      : `${locationLabel(f.location.kind)}, line ${f.line}`;
+      : f.location.kind === 'jira-custom-field'
+        ? `${locationLabel(f.location.kind)} (${f.location.ref}), line ${f.line}`
+        : `${locationLabel(f.location.kind)}, line ${f.line}`;
 
   const rotate = async (f: Finding) => {
     const done = await run(
@@ -524,11 +526,21 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
   const approve = async (pending?: Pending) => {
     const result = await run(
       pending ? `approve:${pending.gateId}` : 'approve-new',
-      () => call<{ gate: { gateId: string; scope: string }; receipt: string }>('approveGate', pending ? { pendingGateId: pending.gateId } : request),
-      'Release gate approved',
+      () => call<ApproveGateResult>('approveGate', pending ? { pendingGateId: pending.gateId } : request),
     );
     if (result) {
-      setReceipt({ gateId: result.gate.gateId, scope: result.gate.scope, receipt: result.receipt });
+      if (result.status === 'AWAITING_SECOND_APPROVER') {
+        flag(
+          'info',
+          `Co-signature recorded (${result.approvalsCount}/${result.requiredApprovals})`,
+          result.resetDueToDrift
+            ? 'Context changed since the first signature, so quorum restarted at 1/2. A second distinct project admin must co-sign to mint this production gate.'
+            : 'A second distinct project administrator must co-sign this production release gate before the HMAC receipt is minted.',
+        );
+      } else {
+        flag('success', 'Release gate approved');
+        setReceipt({ gateId: result.gate.gateId, scope: result.gate.scope, receipt: result.receipt });
+      }
       onChanged();
     }
   };
@@ -583,7 +595,20 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
       },
       { key: 'uses', content: `${g.usesConsumed} / ${g.maxUses}` },
       { key: 'expires', content: g.lifecycle === 'ACTIVE' ? relativeTime(g.expiresAt) : '' },
-      { key: 'approver', content: <Person accountId={g.approverAccountId} /> },
+      {
+        key: 'approver',
+        content: g.coApproverAccountId ? (
+          <Inline space="space.050" alignBlock="center" shouldWrap>
+            <Person accountId={g.approverAccountId} />
+            <Person accountId={g.coApproverAccountId} />
+            <Tooltip content="Dual-approver 2-of-2 production quorum satisfied">
+              <Lozenge appearance="inprogress">2/2 quorum</Lozenge>
+            </Tooltip>
+          </Inline>
+        ) : (
+          <Person accountId={g.approverAccountId} />
+        ),
+      },
       {
         key: 'action',
         content: (
@@ -604,38 +629,60 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
     ],
   }));
 
-  const pendingRows = state.pending.map((p) => ({
-    key: p.gateId,
-    cells: [
-      { key: 'by', content: <Person accountId={p.requestedBy} /> },
-      { key: 'scope', content: scopeLabel(p.scope) },
-      { key: 'terms', content: `${p.ttlMinutes} min, ${p.maxUses} use${p.maxUses === 1 ? '' : 's'}` },
-      { key: 'when', content: relativeTime(p.requestedAt) },
-      {
-        key: 'action',
-        content: state.canApprove ? (
-          <ButtonGroup label="Gate request actions">
-            {state.policy.requireSeparateApprover && p.requestedBy === state.viewerAccountId ? (
-              <Tooltip content="Four-eyes policy is enabled: another project admin must approve a gate you requested">
-                <Button spacing="compact" appearance="primary" isDisabled>
-                  Approve
+  const pendingRows = state.pending.map((p) => {
+    const needsQuorum = p.requiredApprovals === 2 || (state.policy.requireDualProdApproval && p.scope === 'prod-release');
+    const signedCount = p.approvals?.length ?? 0;
+    const alreadyCosigned = Boolean(p.approvals?.some((a) => a.accountId === state.viewerAccountId));
+    const approveLabel = needsQuorum ? (signedCount >= 1 ? 'Co-sign (2/2)' : 'Co-sign (1/2)') : 'Approve';
+    return {
+      key: p.gateId,
+      cells: [
+        { key: 'by', content: <Person accountId={p.requestedBy} /> },
+        {
+          key: 'scope',
+          content: needsQuorum ? (
+            <Inline space="space.050" alignBlock="center" shouldWrap>
+              <Text>{scopeLabel(p.scope)}</Text>
+              <Lozenge appearance="inprogress">{`${signedCount}/2 signed`}</Lozenge>
+            </Inline>
+          ) : (
+            scopeLabel(p.scope)
+          ),
+        },
+        { key: 'terms', content: `${p.ttlMinutes} min, ${p.maxUses} use${p.maxUses === 1 ? '' : 's'}` },
+        { key: 'when', content: relativeTime(p.requestedAt) },
+        {
+          key: 'action',
+          content: state.canApprove ? (
+            <ButtonGroup label="Gate request actions">
+              {alreadyCosigned ? (
+                <Tooltip content="You already co-signed (1/2). A second distinct project administrator must complete the 2-of-2 quorum.">
+                  <Button spacing="compact" appearance="primary" isDisabled>
+                    Awaiting 2nd admin
+                  </Button>
+                </Tooltip>
+              ) : state.policy.requireSeparateApprover && p.requestedBy === state.viewerAccountId ? (
+                <Tooltip content="Four-eyes policy is enabled: another project admin must approve a gate you requested">
+                  <Button spacing="compact" appearance="primary" isDisabled>
+                    {approveLabel}
+                  </Button>
+                </Tooltip>
+              ) : (
+                <Button spacing="compact" appearance="primary" isDisabled={busy !== null || blocked} onClick={() => void approve(p)}>
+                  {busy === `approve:${p.gateId}` ? 'Saving…' : approveLabel}
                 </Button>
-              </Tooltip>
-            ) : (
-              <Button spacing="compact" appearance="primary" isDisabled={busy !== null || blocked} onClick={() => void approve(p)}>
-                {busy === `approve:${p.gateId}` ? 'Approving…' : 'Approve'}
+              )}
+              <Button spacing="compact" isDisabled={busy !== null} onClick={() => setDenying(p)}>
+                Deny
               </Button>
-            )}
-            <Button spacing="compact" isDisabled={busy !== null} onClick={() => setDenying(p)}>
-              Deny
-            </Button>
-          </ButtonGroup>
-        ) : (
-          <Text color="color.text.subtle">Waiting for an admin</Text>
-        ),
-      },
-    ],
-  }));
+            </ButtonGroup>
+          ) : (
+            <Text color="color.text.subtle">Waiting for an admin</Text>
+          ),
+        },
+      ],
+    };
+  });
 
   return (
     <Stack space="space.250">
@@ -701,6 +748,12 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
           Defaults come from the project's ShipGate policy.
           {state.policy.requireSeparateApprover
             ? ' Four-eyes policy is on: a separate project admin must approve gates you request or work items assigned to you.'
+            : ''}
+          {state.policy.requireDualProdApproval
+            ? ' Dual-approver quorum (2-of-2) is on for Production release gates.'
+            : ''}
+          {state.policy.invalidateOnScopeChange
+            ? ' Scope-Drift Guard is on: editing description or Fix Versions invalidates active gates.'
             : ''}
         </Text>
       </Stack>
@@ -838,6 +891,11 @@ function ContextTab({ state }: { state: PanelState }) {
               Context digest (bound to HMAC release gates):
             </Text>
             <Code>{assessment.contextHash.slice(0, 16)}</Code>
+            {state.policy.invalidateOnScopeChange && state.scopeBinding ? (
+              <Tooltip content={`Bound to description digest ${state.scopeBinding.descriptionDigest} and Fix Versions [${state.scopeBinding.fixVersions.join(', ') || 'none'}]`}>
+                <Lozenge appearance="inprogress">Scope-Drift Guard · active</Lozenge>
+              </Tooltip>
+            ) : null}
           </Inline>
         </Stack>
       </Box>
@@ -1077,6 +1135,24 @@ function IssuePanel() {
   return (
     <Stack space="space.200">
       <ScoreSummary state={data} />
+      {data.promptInjectionWarnings && data.promptInjectionWarnings.length > 0 ? (
+        <SectionMessage appearance="warning" title="Indirect prompt-injection signal detected">
+          <Stack space="space.050">
+            <Text size="small">
+              Untrusted text in this work item, its comments, custom fields, or linked Confluence docs contains patterns often used to hijack
+              AI coding agents or exfiltrate secrets:
+            </Text>
+            {data.promptInjectionWarnings.map((warning) => (
+              <Text key={warning} size="small">
+                • {warning}
+              </Text>
+            ))}
+            <Text size="small" color="color.text.subtle">
+              ShipGate surfaces these warnings to both reviewers and MCP/Rovo agents; gate approval remains structurally excluded from MCP.
+            </Text>
+          </Stack>
+        </SectionMessage>
+      ) : null}
       <Inline spread="space-between" alignBlock="center" shouldWrap>
         <Text color="color.text.subtlest" size="small">
           Checked {relativeTime(data.evaluatedAt)}

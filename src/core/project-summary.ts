@@ -18,6 +18,7 @@ export interface GateView {
   issueKey: string;
   scope: GateScope;
   approverAccountId: string;
+  coApproverAccountId?: string;
   issuedAt: number;
   expiresAt: number;
   usesConsumed: number;
@@ -35,6 +36,7 @@ export function toGateView(record: GateRecord, now: number): GateView {
     issueKey: record.claims.issueKey,
     scope: record.claims.scope,
     approverAccountId: record.claims.approverAccountId,
+    ...(record.claims.coApproverAccountId ? { coApproverAccountId: record.claims.coApproverAccountId } : {}),
     issuedAt: record.claims.issuedAt,
     expiresAt: record.claims.expiresAt,
     usesConsumed: record.usesConsumed,
@@ -42,6 +44,39 @@ export function toGateView(record: GateRecord, now: number): GateView {
     lifecycle: gateLifecycle(record, now),
     ...(record.revocation ? { revokedBy: record.revocation.by, revokeReason: record.revocation.reason } : {}),
   };
+}
+
+export interface ProjectTrendPoint {
+  /** UTC calendar date `YYYY-MM-DD`. */
+  date: string;
+  hygieneScore: number;
+  openSecrets: number;
+  issuesScanned: number;
+  activeGates: number;
+}
+
+/** Upserts today's UTC snapshot into a rolling 30-day project hygiene trajectory. */
+export function upsertProjectTrend(
+  existing: readonly ProjectTrendPoint[] | undefined,
+  summary: Pick<ProjectSummary, 'hygieneScore' | 'openFindings' | 'issuesScanned' | 'gates'>,
+  now: number,
+  maxDays = 30,
+): ProjectTrendPoint[] {
+  const date = new Date(now).toISOString().slice(0, 10);
+  const openSecrets = summary.openFindings.CRITICAL + summary.openFindings.HIGH + summary.openFindings.MEDIUM;
+  const point: ProjectTrendPoint = {
+    date,
+    hygieneScore: summary.hygieneScore,
+    openSecrets,
+    issuesScanned: summary.issuesScanned,
+    activeGates: summary.gates.ACTIVE,
+  };
+  const byDate = new Map<string, ProjectTrendPoint>();
+  for (const p of existing ?? []) {
+    if (p && typeof p.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.date)) byDate.set(p.date, p);
+  }
+  byDate.set(date, point);
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-maxDays);
 }
 
 export interface ScanSnapshot {

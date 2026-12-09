@@ -53,12 +53,16 @@ export interface JiraIssue {
     assignee?: { accountId?: string; displayName?: string } | null;
     issuelinks?: unknown[];
     labels?: string[];
+    fixVersions?: Array<{ id?: string; name?: string }>;
+    fixversions?: Array<{ id?: string; name?: string }>;
     project?: { key?: string; name?: string };
     updated?: string;
+    [key: string]: unknown;
   };
 }
 
-const ISSUE_FIELDS = 'summary,description,status,assignee,issuelinks,labels,project,updated';
+// `*navigable` returns all standard fields (including fixversions) plus Jira custom text fields using existing `read:jira-work`.
+const ISSUE_FIELDS = '*navigable';
 
 export function getIssue(principal: Principal, issueKey: string): Promise<JiraIssue> {
   return call('jira', principal, 'Read issue', route`/rest/api/3/issue/${issueKey}?fields=${ISSUE_FIELDS}`);
@@ -97,8 +101,41 @@ export async function removeIssueLabel(issueKey: string, label: string): Promise
   });
 }
 
+export type ProjectScanMode = 'recent' | 'backfill-90d' | 'custom-jql';
+
 export async function searchRecentIssueKeys(principal: Principal, projectKey: string, max = 25): Promise<string[]> {
-  const jql = `project = "${projectKey.replace(/"/g, '')}" ORDER BY updated DESC`;
+  return searchProjectIssueKeys(principal, projectKey, { mode: 'recent', max });
+}
+
+/**
+ * Searches Jira work item keys inside `projectKey` for either recent items,
+ * a 90-day historical backfill, or a project-scoped custom JQL predicate.
+ * Always wraps custom JQL inside `project = "<PROJECT>" AND (<filter>)` and
+ * rejects embedded `ORDER BY` clauses so callers cannot escape the project scope.
+ */
+export async function searchProjectIssueKeys(
+  principal: Principal,
+  projectKey: string,
+  options: { mode?: ProjectScanMode; customJql?: string; max?: number } = {},
+): Promise<string[]> {
+  const safeProject = projectKey.replace(/[^A-Z0-9_]/gi, '');
+  const mode: ProjectScanMode = options.mode ?? 'recent';
+  const max = Math.max(1, Math.min(50, Math.trunc(options.max ?? (mode === 'recent' ? 20 : 50))));
+  let jql: string;
+  if (mode === 'backfill-90d') {
+    jql = `project = "${safeProject}" AND updated >= -90d ORDER BY updated DESC`;
+  } else if (mode === 'custom-jql') {
+    const clean = (options.customJql ?? '').trim().replace(/[\r\n]+/g, ' ').slice(0, 300);
+    if (!clean) {
+      jql = `project = "${safeProject}" ORDER BY updated DESC`;
+    } else if (/\border\s+by\b/i.test(clean)) {
+      throw new AtlassianError(400, 'Search issues', 'Custom JQL filter cannot include ORDER BY');
+    } else {
+      jql = `project = "${safeProject}" AND (${clean}) ORDER BY updated DESC`;
+    }
+  } else {
+    jql = `project = "${safeProject}" ORDER BY updated DESC`;
+  }
   const result = await call<{ issues?: Array<{ key?: string }> }>(
     'jira',
     principal,
@@ -235,6 +272,21 @@ export async function updateIssueSummary(principal: Principal, issueKey: string,
   await call('jira', principal, 'Update summary', route`/rest/api/3/issue/${issueKey}`, {
     method: 'PUT',
     body: JSON.stringify({ fields: { summary } }),
+  });
+}
+
+export async function updateIssueCustomField(
+  principal: Principal,
+  issueKey: string,
+  fieldKey: string,
+  value: unknown,
+): Promise<void> {
+  if (!/^customfield_\d{1,12}$/.test(fieldKey)) {
+    throw new AtlassianError(400, 'Update custom field', 'Invalid Jira custom field key');
+  }
+  await call('jira', principal, 'Update custom field', route`/rest/api/3/issue/${issueKey}`, {
+    method: 'PUT',
+    body: JSON.stringify({ fields: { [fieldKey]: value } }),
   });
 }
 

@@ -50,6 +50,7 @@ async function seedHistory(): Promise<string> {
   await markFindingRotated({ issueKey: 'SHIP-7', findingId: findings[0]?.id }, LEAD, T0 + 2);
   const requested = await requestGate({ issueKey: 'SHIP-7', scope: 'prod-release', ttlMinutes: 30, maxUses: 2 }, DEV, T0 + 3);
   const approval = await approveGate({ issueKey: 'SHIP-7', pendingGateId: requested.pending.gateId }, LEAD, T0 + 4);
+  if (approval.status !== 'APPROVED') throw new Error('expected APPROVED');
   await checkGate({ issueKey: 'SHIP-7', gateId: approval.gate.gateId }, DEV, { consume: true }, T0 + 5);
   const second = await requestGate({ issueKey: 'SHIP-7', scope: 'agent-pr-merge', ttlMinutes: 15, maxUses: 1 }, DEV, T0 + 6);
   await denyGateRequest({ issueKey: 'SHIP-7', pendingGateId: second.pending.gateId, reason: 'not this sprint' }, LEAD, T0 + 7);

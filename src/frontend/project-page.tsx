@@ -14,6 +14,7 @@ import ForgeReconciler, {
   Heading,
   Inline,
   Label,
+  LineChart,
   Link,
   Lozenge,
   Modal,
@@ -43,8 +44,8 @@ import type { ReleaseAttestation } from '../core/attestation';
 import type { AuditEvent } from '../core/audit';
 import type { ProjectPolicy } from '../core/policy';
 import type { SanitizeResult } from '../core/sanitizer';
-import type { JiraVersion } from '../services/atlassian';
-import type { PolicySimulationResult, ReleaseTrainEvaluation, issuePanelState, projectOverview } from '../services/shipgate';
+import type { JiraVersion, ProjectScanMode } from '../services/atlassian';
+import type { ApproveGateResult, PolicySimulationResult, ReleaseTrainEvaluation, issuePanelState, projectOverview } from '../services/shipgate';
 import {
   AttestationModal,
   DETECTOR_COUNT,
@@ -104,12 +105,14 @@ const AUDIT_LABEL: Record<AuditEvent['type'], string> = {
   SECRET_REDACTED_IN_JIRA: 'Secret redacted in Jira',
   SANITIZED_COMMENT_POSTED: 'Sanitized comment posted',
   GATE_REQUESTED: 'Gate requested',
+  GATE_COSIGNED: 'Gate co-signed (quorum)',
   GATE_APPROVED: 'Gate approved',
   GATE_VERIFIED: 'Gate verified',
   GATE_CONSUMED: 'Gate used',
   GATE_REJECTED: 'Gate check failed',
   GATE_REVOKED: 'Gate revoked',
   GATE_DENIED: 'Gate request denied',
+  RELEASE_DECISION_SIGNED: 'Release decision signed',
   POLICY_UPDATED: 'Policy updated',
   ACCOUNT_DATA_ERASED: 'Closed account erased',
 };
@@ -133,7 +136,7 @@ function matchesAuditCategory(type: AuditEvent['type'], category: AuditCategory)
       type === 'SANITIZED_COMMENT_POSTED'
     );
   }
-  if (category === 'gates') return type.startsWith('GATE_');
+  if (category === 'gates') return type.startsWith('GATE_') || type === 'RELEASE_DECISION_SIGNED';
   return type === 'POLICY_UPDATED' || type === 'ACCOUNT_DATA_ERASED' || type === 'SCAN_COMPLETED';
 }
 
@@ -159,8 +162,17 @@ function auditDetail(event: AuditEvent): string {
   const d = event.detail;
   switch (event.type) {
     case 'GATE_REQUESTED':
+      return typeof d.scope === 'string'
+        ? `${scopeLabel(d.scope)}${d.requiredApprovals === 2 ? ' (2/2 quorum)' : ''}`
+        : '';
+    case 'GATE_COSIGNED':
+      return `${typeof d.scope === 'string' ? scopeLabel(d.scope) : 'Production'} (${typeof d.approvals === 'number' ? d.approvals : 1}/${typeof d.requiredApprovals === 'number' ? d.requiredApprovals : 2} co-signed)`;
     case 'GATE_APPROVED':
-      return typeof d.scope === 'string' ? scopeLabel(d.scope) : '';
+      return typeof d.scope === 'string'
+        ? `${scopeLabel(d.scope)}${d.quorum === '2/2' ? ' (2/2 quorum)' : ''}`
+        : '';
+    case 'RELEASE_DECISION_SIGNED':
+      return `${typeof d.versionName === 'string' ? d.versionName : ''} · #${typeof d.decisionNumber === 'number' ? d.decisionNumber : 1}${typeof d.outcome === 'string' ? ` (${d.outcome})` : ''}`;
     case 'GATE_REJECTED':
     case 'GATE_VERIFIED':
       return typeof d.verdict === 'string' ? d.verdict : '';
@@ -222,10 +234,12 @@ function PolicySimulator({
   getAllowlist,
   getCustomPrefixes,
   blockOnMediumSecrets,
+  detectCompliancePii,
 }: {
   getAllowlist: () => string[];
   getCustomPrefixes: () => string[];
   blockOnMediumSecrets: boolean;
+  detectCompliancePii: boolean;
 }) {
   const { busy, run } = useMutation();
   const sampleRef = useRef('');
@@ -240,6 +254,7 @@ function PolicySimulator({
         allowlist: getAllowlist(),
         customPrefixes: getCustomPrefixes(),
         blockOnMediumSecrets,
+        detectCompliancePii,
       }),
     );
     if (res) setResult(res);
@@ -322,6 +337,9 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
     autoCommentOnLeak: data.policy.autoCommentOnLeak,
     requireSeparateApprover: data.policy.requireSeparateApprover,
     blockOnMediumSecrets: data.policy.blockOnMediumSecrets,
+    invalidateOnScopeChange: data.policy.invalidateOnScopeChange,
+    requireDualProdApproval: data.policy.requireDualProdApproval,
+    detectCompliancePii: data.policy.detectCompliancePii,
     allowlist: [...data.policy.allowlist],
     customPrefixes: [...data.policy.customPrefixes],
   });
@@ -342,7 +360,10 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
     draft.defaultMaxUses !== data.policy.defaultMaxUses ||
     draft.autoCommentOnLeak !== data.policy.autoCommentOnLeak ||
     draft.requireSeparateApprover !== data.policy.requireSeparateApprover ||
-    draft.blockOnMediumSecrets !== data.policy.blockOnMediumSecrets;
+    draft.blockOnMediumSecrets !== data.policy.blockOnMediumSecrets ||
+    draft.invalidateOnScopeChange !== data.policy.invalidateOnScopeChange ||
+    draft.requireDualProdApproval !== data.policy.requireDualProdApproval ||
+    draft.detectCompliancePii !== data.policy.detectCompliancePii;
 
   const save = async () => {
     const allowlist = parseAllowlistText(allowlistRef.current);
@@ -402,6 +423,32 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
               onChange={() => setDraft({ ...draft, autoCommentOnLeak: !draft.autoCommentOnLeak })}
             />
           </PolicyField>
+          <PolicyField
+            id="policy-scope-drift"
+            label="Invalidate gates on scope drift (Scope-Drift Guard)"
+            help="When on, editing a work item's description or changing its Fix Versions after approval triggers DRIFT_DETECTED automatically."
+          >
+            <Toggle
+              id="policy-scope-drift"
+              label="Invalidate gates on scope drift"
+              isDisabled={readOnly}
+              isChecked={draft.invalidateOnScopeChange}
+              onChange={() => setDraft({ ...draft, invalidateOnScopeChange: !draft.invalidateOnScopeChange })}
+            />
+          </PolicyField>
+          <PolicyField
+            id="policy-compliance-pii"
+            label="Compliance PII & PCI detectors (Luhn cards, SSN, IBAN)"
+            help="Opt-in pack adding Luhn-validated payment cards, contextual US SSNs, and ISO Mod-97 IBANs alongside the 54 built-in secret rules."
+          >
+            <Toggle
+              id="policy-compliance-pii"
+              label="Compliance PII & PCI detectors"
+              isDisabled={readOnly}
+              isChecked={draft.detectCompliancePii}
+              onChange={() => setDraft({ ...draft, detectCompliancePii: !draft.detectCompliancePii })}
+            />
+          </PolicyField>
         </Stack>
         <Stack space="space.250">
           <PolicyField id="policy-ttl" label="Default gate lifetime" help="Used when a person or agent requests a gate without a lifetime.">
@@ -446,6 +493,19 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
               isDisabled={readOnly}
               isChecked={draft.blockOnMediumSecrets}
               onChange={() => setDraft({ ...draft, blockOnMediumSecrets: !draft.blockOnMediumSecrets })}
+            />
+          </PolicyField>
+          <PolicyField
+            id="policy-dual-prod"
+            label="Dual-approver quorum for Production gates (2-of-2)"
+            help="When on, Production release gates require two distinct project administrators to co-sign before the signed sg1 receipt is minted."
+          >
+            <Toggle
+              id="policy-dual-prod"
+              label="Dual-approver quorum for Production gates"
+              isDisabled={readOnly}
+              isChecked={draft.requireDualProdApproval}
+              onChange={() => setDraft({ ...draft, requireDualProdApproval: !draft.requireDualProdApproval })}
             />
           </PolicyField>
         </Stack>
@@ -507,6 +567,7 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
         getAllowlist={() => parseAllowlistText(allowlistRef.current)}
         getCustomPrefixes={() => parseAllowlistText(customPrefixesRef.current)}
         blockOnMediumSecrets={draft.blockOnMediumSecrets}
+        detectCompliancePii={draft.detectCompliancePii}
       />
       <SectionMessage appearance="discovery" title="Native Jira workflow enforcement">
         <Text>
@@ -816,20 +877,30 @@ function InspectReleaseItemModal({
   const fourEyesDirectBlocked = Boolean(
     !latestPending && state?.policy.requireSeparateApprover && state.issue.assigneeAccountId === state.viewerAccountId,
   );
+  const alreadyCosignedPending = Boolean(
+    latestPending?.approvals?.some((a) => a.accountId === state?.viewerAccountId),
+  );
   const activeValidGates = state ? state.gates.filter((g) => g.check.valid).length : item.activeGates;
 
   const approve = async () => {
     const payload = latestPending
       ? { issueKey: item.issueKey, pendingGateId: latestPending.gateId }
       : { issueKey: item.issueKey, scope: scope.value, ttlMinutes: Number(ttl), maxUses: Number(uses) };
-    const result = await run(
-      'approve-release-item',
-      () => call<{ gate: { gateId: string; scope: string }; receipt: string }>('approveGate', payload),
-      `Release gate approved for ${item.issueKey}`,
-    );
+    const result = await run('approve-release-item', () => call<ApproveGateResult>('approveGate', payload));
     if (result) {
-      setReceipt({ gateId: result.gate.gateId, scope: result.gate.scope, receipt: result.receipt });
-      onChanged();
+      if (result.status === 'AWAITING_SECOND_APPROVER') {
+        flag(
+          'info',
+          `Co-signature recorded for ${item.issueKey} (${result.approvalsCount}/${result.requiredApprovals})`,
+          'A second distinct project administrator must co-sign this production gate before the receipt is minted.',
+        );
+        onChanged();
+        onClose();
+      } else {
+        flag('success', `Release gate approved for ${item.issueKey}`);
+        setReceipt({ gateId: result.gate.gateId, scope: result.gate.scope, receipt: result.receipt });
+        onChanged();
+      }
     }
   };
 
@@ -964,14 +1035,18 @@ function InspectReleaseItemModal({
             {state && !blocked && effectiveCanApprove && !fourEyesDirectBlocked ? (
               <Button
                 appearance="primary"
-                isDisabled={fourEyesPendingBlocked || busy !== null}
+                isDisabled={fourEyesPendingBlocked || alreadyCosignedPending || busy !== null}
                 onClick={() => void approve()}
               >
                 {busy === 'approve-release-item'
-                  ? 'Approving…'
-                  : latestPending
-                    ? 'Approve pending gate'
-                    : 'Approve release gate'}
+                  ? 'Saving…'
+                  : alreadyCosignedPending
+                    ? 'Awaiting 2nd admin'
+                    : latestPending
+                      ? latestPending.requiredApprovals === 2
+                        ? `Co-sign gate (${(latestPending.approvals?.length ?? 0) + 1}/2)`
+                        : 'Approve pending gate'
+                      : 'Approve release gate'}
               </Button>
             ) : state && !blocked && (!effectiveCanApprove || fourEyesDirectBlocked) && !latestPending ? (
               <Button appearance="primary" isDisabled={busy !== null} onClick={() => void request()}>
@@ -980,6 +1055,103 @@ function InspectReleaseItemModal({
             ) : null}
           </ButtonGroup>
         )}
+      </ModalFooter>
+    </Modal>
+  );
+}
+
+function SignReleaseDecisionModal({
+  report,
+  onSigned,
+  onClose,
+}: {
+  report: ReleaseTrainEvaluation['report'];
+  onSigned: () => void;
+  onClose: () => void;
+}) {
+  const { busy, run } = useMutation();
+  const rationaleRef = useRef('');
+  const risksRef = useRef('');
+  const isConditional = report.verdict !== 'GO';
+
+  const sign = async () => {
+    const acknowledgedRisks = risksRef.current.trim();
+    if (isConditional && acknowledgedRisks.length < 5) {
+      flag('warning', 'Risk acknowledgement required', 'Enter at least 5 characters explaining the accepted risk for a Conditional Go decision.');
+      return;
+    }
+    const res = await run('sign-decision', () =>
+      call<{ decision: { decisionNumber: number; outcome: string } }>('signReleaseDecision', {
+        versionName: report.versionName,
+        rationale: rationaleRef.current.trim(),
+        acknowledgedRisks,
+      }),
+    );
+    if (res) {
+      flag(
+        'success',
+        `Release decision #${res.decision.decisionNumber} signed`,
+        `Immutable HMAC-SHA256 snapshot (${res.decision.outcome}) recorded in the audit chain.`,
+      );
+      onSigned();
+      onClose();
+    }
+  };
+
+  return (
+    <Modal onClose={onClose} width="medium">
+      <ModalHeader>
+        <ModalTitle>{`Lock & sign release decision: ${report.versionName}`}</ModalTitle>
+      </ModalHeader>
+      <ModalBody>
+        <Stack space="space.150">
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Lozenge appearance={isConditional ? 'moved' : 'success'} isBold>
+              {isConditional ? 'CONDITIONAL_GO' : 'APPROVED_GO'}
+            </Lozenge>
+            <Text size="small" color="color.text.subtle">
+              {`${report.counts.shipReady}/${report.totalIssues} Ship ready · ${report.readinessScore}/100 confidence · 0 blocking secrets`}
+            </Text>
+          </Inline>
+          <Text size="small">
+            Creates an immutable, numbered Release-Train Decision Record signed with HMAC-SHA256 and linked to the project's SHA-256 audit
+            chain for SOC 2 (CC8.1) and ISO 27001 (A.8.32) change-advisory evidence.
+          </Text>
+          <Stack space="space.050">
+            <Label labelFor="shipgate-decision-rationale">Release rationale (optional)</Label>
+            <TextArea
+              id="shipgate-decision-rationale"
+              minimumRows={2}
+              placeholder="e.g. All checkout-service tickets reviewed, runbook verified, ready for Friday release window."
+              onChange={(e) => {
+                rationaleRef.current = inputValue(e);
+              }}
+            />
+          </Stack>
+          {isConditional ? (
+            <Stack space="space.050">
+              <Label labelFor="shipgate-decision-risks">Acknowledged risks (required for Conditional Go)</Label>
+              <TextArea
+                id="shipgate-decision-risks"
+                minimumRows={2}
+                placeholder="e.g. PLAT-14 awaits non-blocking doc update; canary rollout capped at 10% traffic."
+                onChange={(e) => {
+                  risksRef.current = inputValue(e);
+                }}
+              />
+            </Stack>
+          ) : null}
+        </Stack>
+      </ModalBody>
+      <ModalFooter>
+        <ButtonGroup label="Sign release decision actions">
+          <Button appearance="subtle" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button appearance="primary" isDisabled={busy !== null} onClick={() => void sign()}>
+            {busy === 'sign-decision' ? 'Signing…' : isConditional ? 'Sign Conditional Go' : 'Lock & Sign Approved Go'}
+          </Button>
+        </ButtonGroup>
       </ModalFooter>
     </Modal>
   );
@@ -1003,6 +1175,7 @@ function ReleasesTab({
   const manualVersionRef = useRef('');
   const [evaluation, setEvaluation] = useState<ReleaseTrainEvaluation | null>(null);
   const [packetOpen, setPacketOpen] = useState(false);
+  const [signingDecision, setSigningDecision] = useState(false);
   const [inspectingItem, setInspectingItem] = useState<ReleaseTrainEvaluation['report']['items'][number] | null>(null);
 
   useEffect(() => {
@@ -1087,6 +1260,19 @@ function ReleasesTab({
             <Button appearance="subtle" isDisabled={busy !== null} onClick={() => setPacketOpen(true)}>
               Export release packet
             </Button>
+          ) : null}
+          {report && canApprove && report.verdict !== 'EMPTY' ? (
+            report.verdict === 'NO_GO_SECRETS' ? (
+              <Tooltip content="Rotate all blocking secrets before locking a release decision">
+                <Button appearance="subtle" isDisabled>
+                  Lock &amp; sign decision
+                </Button>
+              </Tooltip>
+            ) : (
+              <Button appearance="subtle" isDisabled={busy !== null} onClick={() => setSigningDecision(true)}>
+                Lock &amp; sign decision
+              </Button>
+            )
           ) : null}
         </Inline>
       )}
@@ -1185,6 +1371,55 @@ function ReleasesTab({
             emptyView={<Text>No work items are assigned to this Fix Version yet.</Text>}
           />
 
+          {evaluation && evaluation.decisions.length > 0 ? (
+            <Stack space="space.100">
+              <Heading size="small">Signed Release Decisions (HMAC-SHA256 immutable snapshots)</Heading>
+              <DynamicTable
+                head={{
+                  cells: [
+                    { key: 'num', content: '#' },
+                    { key: 'outcome', content: 'Outcome' },
+                    { key: 'score', content: 'Score' },
+                    { key: 'by', content: 'Signed by' },
+                    { key: 'when', content: 'Signed' },
+                    { key: 'integrity', content: 'Integrity' },
+                    { key: 'rationale', content: 'Rationale' },
+                  ],
+                }}
+                rows={evaluation.decisions.map((d) => ({
+                  key: d.decisionId,
+                  cells: [
+                    { key: 'num', content: `#${d.decisionNumber}` },
+                    {
+                      key: 'outcome',
+                      content: (
+                        <Lozenge appearance={d.outcome === 'APPROVED_GO' ? 'success' : 'moved'} isBold>
+                          {d.outcome}
+                        </Lozenge>
+                      ),
+                    },
+                    { key: 'score', content: `${d.readinessScore}/100` },
+                    { key: 'by', content: <Person accountId={d.signedBy} /> },
+                    { key: 'when', content: relativeTime(d.signedAt) },
+                    {
+                      key: 'integrity',
+                      content: d.verified ? (
+                        <Lozenge appearance="success">HMAC verified</Lozenge>
+                      ) : (
+                        <Lozenge appearance="removed">{d.erasedAt ? 'Signer erased' : 'Invalid'}</Lozenge>
+                      ),
+                    },
+                    {
+                      key: 'rationale',
+                      content: d.acknowledgedRisks ? `${d.rationale} (Risk: ${d.acknowledgedRisks})` : d.rationale,
+                    },
+                  ],
+                }))}
+                rowsPerPage={5}
+              />
+            </Stack>
+          ) : null}
+
           <Inline spread="space-between" alignBlock="center" shouldWrap>
             <Text size="small" color="color.text.subtlest">
               Embed this live release card in Confluence Release Notes using the ShipGate: Release Readiness macro with target{' '}
@@ -1208,6 +1443,13 @@ function ReleasesTab({
             policy={policy}
             onChanged={() => void evaluateVersion(report?.versionName)}
             onClose={() => setInspectingItem(null)}
+          />
+        ) : null}
+        {signingDecision && report ? (
+          <SignReleaseDecisionModal
+            report={report}
+            onSigned={() => void evaluateVersion(report.versionName)}
+            onClose={() => setSigningDecision(false)}
           />
         ) : null}
         {packetOpen && evaluation ? (
@@ -1256,17 +1498,28 @@ function InspectPendingModal({
 
   const blocked = state ? state.assessment.verdict === 'BLOCKED_SECRETS' || state.assessment.verdict === 'BLOCKED_DEPENDENCY' : true;
   const fourEyesBlocked = Boolean(state?.policy.requireSeparateApprover && pending.requestedBy === state.viewerAccountId);
+  const alreadyCosigned = Boolean(pending.approvals?.some((a) => a.accountId === state?.viewerAccountId));
+  const needsQuorum = pending.requiredApprovals === 2 || Boolean(state?.policy.requireDualProdApproval && pending.scope === 'prod-release');
   const openCount = state ? state.findings.filter((f) => f.status === 'OPEN').length : 0;
 
   const approve = async () => {
-    const result = await run(
-      'approve-pending',
-      () => call<{ gate: { gateId: string; scope: string }; receipt: string }>('approveGate', { issueKey: pending.issueKey, pendingGateId: pending.gateId }),
-      `Release gate approved for ${pending.issueKey}`,
+    const result = await run('approve-pending', () =>
+      call<ApproveGateResult>('approveGate', { issueKey: pending.issueKey, pendingGateId: pending.gateId }),
     );
     if (result) {
-      setReceipt({ gateId: result.gate.gateId, scope: result.gate.scope, receipt: result.receipt });
-      onApproved();
+      if (result.status === 'AWAITING_SECOND_APPROVER') {
+        flag(
+          'info',
+          `Co-signature recorded (${result.approvalsCount}/${result.requiredApprovals})`,
+          'A second distinct project administrator must co-sign this production gate before the receipt is minted.',
+        );
+        onApproved();
+        onClose();
+      } else {
+        flag('success', `Release gate approved for ${pending.issueKey}`);
+        setReceipt({ gateId: result.gate.gateId, scope: result.gate.scope, receipt: result.receipt });
+        onApproved();
+      }
     }
   };
 
@@ -1323,6 +1576,11 @@ function InspectPendingModal({
                 <Text>Another project administrator must approve a release gate you requested.</Text>
               </SectionMessage>
             ) : null}
+            {alreadyCosigned ? (
+              <SectionMessage appearance="warning" title="Awaiting second administrator (1/2 signed)">
+                <Text>You already co-signed this production gate. A second distinct project administrator must complete the 2-of-2 quorum.</Text>
+              </SectionMessage>
+            ) : null}
           </Stack>
         )}
       </ModalBody>
@@ -1338,10 +1596,16 @@ function InspectPendingModal({
             </Button>
             <Button
               appearance="primary"
-              isDisabled={!state || blocked || fourEyesBlocked || busy !== null}
+              isDisabled={!state || blocked || fourEyesBlocked || alreadyCosigned || busy !== null}
               onClick={() => void approve()}
             >
-              {busy === 'approve-pending' ? 'Approving…' : 'Approve gate'}
+              {busy === 'approve-pending'
+                ? 'Saving…'
+                : alreadyCosigned
+                  ? 'Awaiting 2nd admin'
+                  : needsQuorum
+                    ? `Co-sign gate (${(pending.approvals?.length ?? 0) + 1}/2)`
+                    : 'Approve gate'}
             </Button>
           </ButtonGroup>
         )}
@@ -1383,7 +1647,18 @@ function PendingQueue({ data, onChanged }: { data: Overview; onChanged: () => vo
           key: p.gateId,
           cells: [
             { key: 'issue', content: <IssueLink issueKey={p.issueKey} /> },
-            { key: 'scope', content: scopeLabel(p.scope) },
+            {
+              key: 'scope',
+              content:
+                p.requiredApprovals === 2 ? (
+                  <Inline space="space.050" alignBlock="center" shouldWrap>
+                    <Text>{scopeLabel(p.scope)}</Text>
+                    <Lozenge appearance="inprogress">{`${p.approvals?.length ?? 0}/2 signed`}</Lozenge>
+                  </Inline>
+                ) : (
+                  scopeLabel(p.scope)
+                ),
+            },
             { key: 'terms', content: `${p.ttlMinutes} min, ${p.maxUses} use${p.maxUses === 1 ? '' : 's'}` },
             { key: 'by', content: <Person accountId={p.requestedBy} /> },
             { key: 'when', content: relativeTime(p.requestedAt) },
@@ -1427,10 +1702,103 @@ function PendingQueue({ data, onChanged }: { data: Overview; onChanged: () => vo
   );
 }
 
+const BACKFILL_MODE_OPTIONS: Array<{ label: string; value: ProjectScanMode }> = [
+  { label: 'Last 90 days (up to 50 work items)', value: 'backfill-90d' },
+  { label: 'Custom project-scoped JQL filter (up to 50 work items)', value: 'custom-jql' },
+];
+
+function BackfillScanModal({
+  projectKey,
+  onScanned,
+  onClose,
+}: {
+  projectKey: string;
+  onScanned: () => void;
+  onClose: () => void;
+}) {
+  const { busy, run } = useMutation();
+  const [mode, setMode] = useState<ProjectScanMode>('backfill-90d');
+  const jqlRef = useRef('');
+
+  const runBackfill = async () => {
+    const customJql = mode === 'custom-jql' ? jqlRef.current.trim() : undefined;
+    if (mode === 'custom-jql' && !customJql) {
+      flag('warning', 'JQL filter required', 'Enter a Jira JQL predicate (for example: status != Done AND updated >= -180d).');
+      return;
+    }
+    const result = await run('backfill-scan', () =>
+      call<{ scannedIssues: number; newFindings: number; mode: ProjectScanMode }>('scanProject', {
+        mode,
+        ...(customJql ? { customJql } : {}),
+      }),
+    );
+    if (result) {
+      flag(
+        result.newFindings > 0 ? 'warning' : 'success',
+        'Historical backfill finished',
+        `${result.scannedIssues} work items scanned in ${projectKey}, ${result.newFindings} new secret${result.newFindings === 1 ? '' : 's'} found.`,
+      );
+      onScanned();
+      onClose();
+    }
+  };
+
+  return (
+    <Modal onClose={onClose} width="medium">
+      <ModalHeader>
+        <ModalTitle>{`Historical JQL backfill: ${projectKey}`}</ModalTitle>
+      </ModalHeader>
+      <ModalBody>
+        <Stack space="space.150">
+          <Text size="small" color="color.text.subtle">
+            Scan historical Jira work items (summary, description, comments, and custom text fields) in {projectKey} using your own Jira
+            permissions.
+          </Text>
+          <Stack space="space.050">
+            <Label labelFor="shipgate-backfill-mode">Backfill scope</Label>
+            <Select
+              inputId="shipgate-backfill-mode"
+              options={BACKFILL_MODE_OPTIONS}
+              value={BACKFILL_MODE_OPTIONS.find((o) => o.value === mode) ?? BACKFILL_MODE_OPTIONS[0]}
+              onChange={(opt: { label: string; value: ProjectScanMode } | null) => opt && setMode(opt.value)}
+            />
+          </Stack>
+          {mode === 'custom-jql' ? (
+            <Stack space="space.050">
+              <Label labelFor="shipgate-backfill-jql">Additional JQL filter (project scope added automatically)</Label>
+              <Textfield
+                id="shipgate-backfill-jql"
+                placeholder='e.g. status != Done AND updated >= -180d'
+                onChange={(e) => {
+                  jqlRef.current = inputValue(e);
+                }}
+              />
+              <Text size="small" color="color.text.subtlest">
+                {`Wrapped safely as project = "${projectKey}" AND (<your filter>) ORDER BY updated DESC. Do not include ORDER BY.`}
+              </Text>
+            </Stack>
+          ) : null}
+        </Stack>
+      </ModalBody>
+      <ModalFooter>
+        <ButtonGroup label="Historical backfill actions">
+          <Button appearance="subtle" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button appearance="primary" isDisabled={busy !== null} onClick={() => void runBackfill()}>
+            {busy === 'backfill-scan' ? 'Scanning…' : 'Run backfill scan'}
+          </Button>
+        </ButtonGroup>
+      </ModalFooter>
+    </Modal>
+  );
+}
+
 function ProjectPage() {
   const { data, error, loading, reload } = useResolverData<Overview>('getProjectOverview');
   const { busy, run } = useMutation();
   const [confirmSeed, setConfirmSeed] = useState(false);
+  const [backfillOpen, setBackfillOpen] = useState(false);
   const [seededIssue, setSeededIssue] = useState<{ issueKey: string; findings: number } | null>(null);
   const [attestation, setAttestation] = useState<ReleaseAttestation | null>(null);
   const [auditFilter, setAuditFilter] = useState<AuditCategory>('all');
@@ -1483,6 +1851,12 @@ function ProjectPage() {
     { metric: 'Pending gates', count: summary.gates.pending },
   ];
 
+  const trendPoints = data.trend ?? [];
+  const trendData = trendPoints.flatMap((p) => [
+    { date: p.date.slice(5), series: 'Hygiene score (%)', value: p.hygieneScore },
+    { date: p.date.slice(5), series: 'Open secrets', value: p.openSecrets },
+  ]);
+
   return (
     <Stack space="space.300">
       <Inline spread="space-between" alignBlock="center" shouldWrap>
@@ -1491,6 +1865,11 @@ function ProjectPage() {
           <Button appearance="subtle" iconBefore="add" isDisabled={busy !== null} onClick={() => setConfirmSeed(true)}>
             Create demo work item
           </Button>
+          <Tooltip content="Scan up to 50 historical work items from the last 90 days or a custom JQL filter">
+            <Button appearance="subtle" isDisabled={busy !== null} onClick={() => setBackfillOpen(true)}>
+              Historical backfill
+            </Button>
+          </Tooltip>
           <Tooltip content="Scans the 20 most recently updated work items">
             <Button appearance="primary" iconBefore="search" isDisabled={busy !== null} onClick={() => void scan()}>
               {busy === 'scan' ? 'Scanning…' : 'Scan recent work items'}
@@ -1618,6 +1997,19 @@ function ProjectPage() {
                 valueAccessor="count"
                 labelAccessor="severity"
                 showMarkLabels
+                height={260}
+              />
+            </Box>
+          ) : null}
+          {showPostureChart && trendData.length > 0 ? (
+            <Box xcss={chartCard}>
+              <LineChart
+                title="30-day hygiene & secret burn-down"
+                subtitle={`Daily UTC snapshots (${trendPoints.length} day${trendPoints.length === 1 ? '' : 's'} tracked)`}
+                data={trendData}
+                xAccessor="date"
+                yAccessor="value"
+                colorAccessor="series"
                 height={260}
               />
             </Box>
@@ -1755,7 +2147,18 @@ function ProjectPage() {
                     },
                     { key: 'uses', content: `${g.usesConsumed} / ${g.maxUses}` },
                     { key: 'issued', content: relativeTime(g.issuedAt) },
-                    { key: 'approver', content: <Person accountId={g.approverAccountId} /> },
+                    {
+                      key: 'approver',
+                      content: g.coApproverAccountId ? (
+                        <Inline space="space.050" alignBlock="center" shouldWrap>
+                          <Person accountId={g.approverAccountId} />
+                          <Person accountId={g.coApproverAccountId} />
+                          <Lozenge appearance="inprogress">2/2 quorum</Lozenge>
+                        </Inline>
+                      ) : (
+                        <Person accountId={g.approverAccountId} />
+                      ),
+                    },
                   ],
                 }))}
                 rowsPerPage={10}
@@ -1856,6 +2259,9 @@ function ProjectPage() {
       </Tabs>
 
       <ModalTransition>
+        {backfillOpen ? (
+          <BackfillScanModal projectKey={summary.projectKey} onScanned={refresh} onClose={() => setBackfillOpen(false)} />
+        ) : null}
         {confirmSeed ? (
           <Modal onClose={() => setConfirmSeed(false)} width="small">
             <ModalHeader>

@@ -20,6 +20,8 @@ import { generateKey, hmacSha256Hex } from '../core/crypto-utils';
 import type { StoredFinding } from '../core/findings';
 import type { GateRecord, PendingGate } from '../core/gate-engine';
 import type { StoredProjectPolicy } from '../core/policy';
+import type { ProjectTrendPoint } from '../core/project-summary';
+import type { ReleaseDecisionRecord } from '../core/release-train';
 
 const MASTER_KEY = 'shipgate:master-key';
 const MAX_SEQ = 9_999_999_999;
@@ -57,6 +59,9 @@ export const keys = {
   auditHead: (scope: string) => `audit-head:${scope}`,
   personalDataReport: 'privacy:report',
   policy: (projectKey: string) => `policy:${projectKey}`,
+  releaseDecision: (projectKey: string, versionKey: string, num: number) =>
+    `release-decision:${projectKey}:${versionKey}:${String(num).padStart(6, '0')}`,
+  projectTrend: (projectKey: string) => `trend:${projectKey}`,
 };
 
 /** FAIL_IF_EXISTS rejections surface as ForgeKvsAPIError (HTTP 409); the exact code string is undocumented. */
@@ -149,6 +154,25 @@ export const replaceRecord = (key: string, value: unknown) => kvs.set(key, value
 
 export const getProjectPolicy = (projectKey: string) => kvs.get<StoredProjectPolicy>(keys.policy(projectKey));
 export const saveProjectPolicy = (record: StoredProjectPolicy) => kvs.set(keys.policy(record.projectKey), record);
+
+export function releaseVersionKey(versionName: string): string {
+  return versionName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '_')
+    .slice(0, 64) || 'version';
+}
+
+export const saveReleaseDecision = (record: ReleaseDecisionRecord) =>
+  kvs.set(keys.releaseDecision(record.projectKey, releaseVersionKey(record.versionName), record.decisionNumber), record);
+
+export const listReleaseDecisions = (projectKey: string, versionName: string, max = 25) =>
+  listByPrefix<ReleaseDecisionRecord>(`release-decision:${projectKey}:${releaseVersionKey(versionName)}:`, max).then((rows) =>
+    rows.map((r) => r.value).sort((a, b) => b.decisionNumber - a.decisionNumber),
+  );
+
+export const getProjectTrend = (projectKey: string) => kvs.get<ProjectTrendPoint[]>(keys.projectTrend(projectKey));
+export const saveProjectTrend = (projectKey: string, points: ProjectTrendPoint[]) => kvs.set(keys.projectTrend(projectKey), points);
 
 export const getPersonalDataReportState = () => kvs.get<PersonalDataReportState>(keys.personalDataReport);
 export const savePersonalDataReportState = (state: PersonalDataReportState) => kvs.set(keys.personalDataReport, state);

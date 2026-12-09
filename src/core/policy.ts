@@ -147,6 +147,12 @@ export interface ProjectPolicy {
   requireSeparateApprover: boolean;
   /** When true, MEDIUM severity secret findings also block shipping (BLOCKED_SECRETS). */
   blockOnMediumSecrets: boolean;
+  /** When true, editing the Jira description or Fix Versions after gate sign-off invalidates the gate (DRIFT_DETECTED). */
+  invalidateOnScopeChange: boolean;
+  /** When true, production release gates (`prod-release`) require two distinct project administrators to co-sign (2-of-N quorum). */
+  requireDualProdApproval: boolean;
+  /** When true, enables opt-in high-precision PII/PCI compliance detectors (Luhn payment cards, US SSN, ISO Mod-97 IBAN). */
+  detectCompliancePii: boolean;
   /** Safe literal (non-regex) prefixes or internal mock hosts ignored by this project's secret scanner. */
   allowlist: readonly string[];
   /** Organization-specific literal token prefixes (e.g. `acme_sk_`, `corp_live_`) detected with linear zero-ReDoS scanning. */
@@ -168,6 +174,9 @@ export const DEFAULT_PROJECT_POLICY: Readonly<ProjectPolicy> = Object.freeze({
   autoCommentOnLeak: false,
   requireSeparateApprover: false,
   blockOnMediumSecrets: false,
+  invalidateOnScopeChange: false,
+  requireDualProdApproval: false,
+  detectCompliancePii: false,
   allowlist: Object.freeze([]),
   customPrefixes: Object.freeze([]),
 });
@@ -183,6 +192,9 @@ const SCALAR_POLICY_FIELDS = [
   'autoCommentOnLeak',
   'requireSeparateApprover',
   'blockOnMediumSecrets',
+  'invalidateOnScopeChange',
+  'requireDualProdApproval',
+  'detectCompliancePii',
 ] as const;
 
 function sanitizeAllowlist(input: unknown): string[] {
@@ -236,6 +248,15 @@ export function validateProjectPolicy(input: unknown): { ok: true; value: Projec
   }
   if (source.blockOnMediumSecrets !== undefined && typeof source.blockOnMediumSecrets !== 'boolean') {
     errors.push('blockOnMediumSecrets must be true or false');
+  }
+  if (source.invalidateOnScopeChange !== undefined && typeof source.invalidateOnScopeChange !== 'boolean') {
+    errors.push('invalidateOnScopeChange must be true or false');
+  }
+  if (source.requireDualProdApproval !== undefined && typeof source.requireDualProdApproval !== 'boolean') {
+    errors.push('requireDualProdApproval must be true or false');
+  }
+  if (source.detectCompliancePii !== undefined && typeof source.detectCompliancePii !== 'boolean') {
+    errors.push('detectCompliancePii must be true or false');
   }
   let allowlist: string[] = [];
   if (source.allowlist !== undefined) {
@@ -311,6 +332,12 @@ export function validateProjectPolicy(input: unknown): { ok: true; value: Projec
         typeof source.requireSeparateApprover === 'boolean' ? source.requireSeparateApprover : DEFAULT_PROJECT_POLICY.requireSeparateApprover,
       blockOnMediumSecrets:
         typeof source.blockOnMediumSecrets === 'boolean' ? source.blockOnMediumSecrets : DEFAULT_PROJECT_POLICY.blockOnMediumSecrets,
+      invalidateOnScopeChange:
+        typeof source.invalidateOnScopeChange === 'boolean' ? source.invalidateOnScopeChange : DEFAULT_PROJECT_POLICY.invalidateOnScopeChange,
+      requireDualProdApproval:
+        typeof source.requireDualProdApproval === 'boolean' ? source.requireDualProdApproval : DEFAULT_PROJECT_POLICY.requireDualProdApproval,
+      detectCompliancePii:
+        typeof source.detectCompliancePii === 'boolean' ? source.detectCompliancePii : DEFAULT_PROJECT_POLICY.detectCompliancePii,
       allowlist,
       customPrefixes,
     },
@@ -330,6 +357,12 @@ export function normalizeProjectPolicy(stored: unknown): ProjectPolicy {
       typeof source.requireSeparateApprover === 'boolean' ? source.requireSeparateApprover : DEFAULT_PROJECT_POLICY.requireSeparateApprover,
     blockOnMediumSecrets:
       typeof source.blockOnMediumSecrets === 'boolean' ? source.blockOnMediumSecrets : DEFAULT_PROJECT_POLICY.blockOnMediumSecrets,
+    invalidateOnScopeChange:
+      typeof source.invalidateOnScopeChange === 'boolean' ? source.invalidateOnScopeChange : DEFAULT_PROJECT_POLICY.invalidateOnScopeChange,
+    requireDualProdApproval:
+      typeof source.requireDualProdApproval === 'boolean' ? source.requireDualProdApproval : DEFAULT_PROJECT_POLICY.requireDualProdApproval,
+    detectCompliancePii:
+      typeof source.detectCompliancePii === 'boolean' ? source.detectCompliancePii : DEFAULT_PROJECT_POLICY.detectCompliancePii,
     allowlist: sanitizeAllowlist(source.allowlist),
     customPrefixes: sanitizeCustomPrefixes(source.customPrefixes),
   };

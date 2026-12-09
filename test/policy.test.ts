@@ -41,6 +41,9 @@ describe('project policy', () => {
       autoCommentOnLeak: false,
       requireSeparateApprover: false,
       blockOnMediumSecrets: false,
+      invalidateOnScopeChange: false,
+      requireDualProdApproval: false,
+      detectCompliancePii: false,
       allowlist: [],
       customPrefixes: [],
     });
@@ -97,6 +100,9 @@ describe('project policy', () => {
       autoCommentOnLeak: false,
       requireSeparateApprover: false,
       blockOnMediumSecrets: false,
+      invalidateOnScopeChange: false,
+      requireDualProdApproval: false,
+      detectCompliancePii: false,
       allowlist: [],
       customPrefixes: [],
     });

@@ -90,6 +90,7 @@ describe('release lifecycle: blocked → rotated → approved → consumed → d
     expect(cleaned.assessment.verdict).toBe('NEEDS_SIGNOFF');
 
     const approval = await approveGate({ issueKey: 'SHIP-7', scope: 'prod-release', ttlMinutes: 30, maxUses: 2 }, LEAD, T0 + 3);
+    if (approval.status !== 'APPROVED') throw new Error('expected APPROVED');
     expect(approval.receipt.startsWith('sg1.')).toBe(true);
     const ready = await evaluate('SHIP-7', LEAD, T0 + 4);
     expect(ready.assessment.verdict).toBe('SHIP_READY');
@@ -127,7 +128,9 @@ describe('release lifecycle: blocked → rotated → approved → consumed → d
   it('enforces the use quota atomically', async () => {
     fakeSite.addIssue({ key: 'SHIP-8' });
     fakeSite.linkPage('SHIP-8', { id: '600', title: 'Runbook', ownerId: 'acc-lead', createdAt: '2026-12-01T00:00:00Z', storage: '<p>ok</p>' });
-    const { gate } = await approveGate({ issueKey: 'SHIP-8', scope: 'staging-deploy', ttlMinutes: 10, maxUses: 1 }, LEAD, T0);
+    const approved = await approveGate({ issueKey: 'SHIP-8', scope: 'staging-deploy', ttlMinutes: 10, maxUses: 1 }, LEAD, T0);
+    if (approved.status !== 'APPROVED') throw new Error('expected APPROVED');
+    const { gate } = approved;
     const results = await Promise.all([
       checkGate({ issueKey: 'SHIP-8', gateId: gate.gateId }, DEV, { consume: true }, T0 + 1),
       checkGate({ issueKey: 'SHIP-8', gateId: gate.gateId }, DEV, { consume: true }, T0 + 1),
@@ -148,6 +151,7 @@ describe('release lifecycle: blocked → rotated → approved → consumed → d
 
     fakeSite.canApprove = true;
     const approved = await approveGate({ issueKey: 'SHIP-9', pendingGateId: requested.pending.gateId }, LEAD, T0 + 3);
+    if (approved.status !== 'APPROVED') throw new Error('expected APPROVED');
     expect(approved.gate).toMatchObject({ gateId: requested.pending.gateId, scope: 'agent-pr-merge' });
     expect((await evaluate('SHIP-9', DEV, T0 + 4)).pending).toHaveLength(0);
   });

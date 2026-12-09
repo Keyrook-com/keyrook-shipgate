@@ -29,7 +29,7 @@ export const isAccountId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value !== ERASED_ACCOUNT && !AUTOMATED_ACTORS.has(value);
 
 /** Stored record shapes that can hold an account ID. */
-export type RecordKind = 'scan' | 'pending' | 'gate' | 'gateUse' | 'audit' | 'policy';
+export type RecordKind = 'scan' | 'pending' | 'gate' | 'gateUse' | 'audit' | 'policy' | 'releaseDecision';
 
 export interface AccountRef {
   accountId: string;
@@ -44,6 +44,12 @@ interface ScanLike {
 interface GateUseMarker {
   by: string;
   at: number;
+}
+
+interface ReleaseDecisionLike {
+  signedBy?: string;
+  signedAt?: number;
+  erasedAt?: number;
 }
 
 const asObject = (value: unknown): Record<string, unknown> | null =>
@@ -67,11 +73,13 @@ export function accountRefs(kind: RecordKind, value: unknown): AccountRef[] {
     case 'pending': {
       const p = value as PendingGate;
       ref(p.requestedBy, p.requestedAt, out);
+      for (const a of p.approvals ?? []) ref(a.accountId, a.at, out);
       break;
     }
     case 'gate': {
       const g = value as GateRecord;
       ref(g.claims?.approverAccountId, g.claims?.issuedAt, out);
+      ref(g.claims?.coApproverAccountId, g.claims?.issuedAt, out);
       ref(g.requestedBy, g.claims?.issuedAt, out);
       ref(g.revocation?.by, g.revocation?.at, out);
       break;
@@ -89,6 +97,11 @@ export function accountRefs(kind: RecordKind, value: unknown): AccountRef[] {
     case 'policy': {
       const p = value as StoredProjectPolicy;
       ref(p.updatedBy, p.updatedAt, out);
+      break;
+    }
+    case 'releaseDecision': {
+      const d = value as ReleaseDecisionLike;
+      ref(d.signedBy, d.signedAt, out);
       break;
     }
   }
@@ -138,7 +151,19 @@ export function eraseAccounts(kind: RecordKind, value: unknown, closed: Readonly
     }
     case 'pending': {
       const p = value as PendingGate;
-      return closed.has(p.requestedBy) ? { value: { ...p, requestedBy: ERASED_ACCOUNT }, revokedGate: false } : null;
+      const reqClosed = closed.has(p.requestedBy);
+      const coClosed = Boolean(p.approvals?.some((a) => closed.has(a.accountId)));
+      if (!reqClosed && !coClosed) return null;
+      return {
+        value: {
+          ...p,
+          ...(reqClosed ? { requestedBy: ERASED_ACCOUNT } : {}),
+          ...(p.approvals
+            ? { approvals: p.approvals.map((a) => (closed.has(a.accountId) ? { ...a, accountId: ERASED_ACCOUNT } : a)) }
+            : {}),
+        },
+        revokedGate: false,
+      };
     }
     case 'gate':
       return eraseFromGate(value as GateRecord, closed, now);
@@ -154,21 +179,30 @@ export function eraseAccounts(kind: RecordKind, value: unknown, closed: Readonly
       const p = value as StoredProjectPolicy;
       return closed.has(p.updatedBy) ? { value: { ...p, updatedBy: ERASED_ACCOUNT }, revokedGate: false } : null;
     }
+    case 'releaseDecision': {
+      const d = value as ReleaseDecisionLike;
+      return d.signedBy && closed.has(d.signedBy) ? { value: { ...d, signedBy: ERASED_ACCOUNT, erasedAt: now }, revokedGate: false } : null;
+    }
   }
 }
 
 function eraseFromGate(gate: GateRecord, closed: ReadonlySet<string>, now: number): Erasure<GateRecord> | null {
   const approverClosed = closed.has(gate.claims?.approverAccountId);
+  const coApproverClosed = gate.claims?.coApproverAccountId !== undefined && closed.has(gate.claims.coApproverAccountId);
   const requesterClosed = gate.requestedBy !== undefined && closed.has(gate.requestedBy);
   const revokerClosed = gate.revocation !== undefined && closed.has(gate.revocation.by);
-  if (!approverClosed && !requesterClosed && !revokerClosed) return null;
+  if (!approverClosed && !coApproverClosed && !requesterClosed && !revokerClosed) return null;
 
   const next: GateRecord = { ...gate };
   if (requesterClosed) next.requestedBy = ERASED_ACCOUNT;
   if (gate.revocation) next.revocation = { ...gate.revocation, by: swap(gate.revocation.by, closed) as string };
   let revokedGate = false;
-  if (approverClosed) {
-    next.claims = { ...gate.claims, approverAccountId: ERASED_ACCOUNT };
+  if (approverClosed || coApproverClosed) {
+    next.claims = {
+      ...gate.claims,
+      ...(approverClosed ? { approverAccountId: ERASED_ACCOUNT } : {}),
+      ...(coApproverClosed ? { coApproverAccountId: ERASED_ACCOUNT } : {}),
+    };
     next.erasedAt = now;
     // An expired or used-up gate keeps its lifecycle; verifyGate rejects any erased gate anyway.
     if (!next.revocation && now < gate.claims.expiresAt && gate.usesConsumed < gate.claims.maxUses) {

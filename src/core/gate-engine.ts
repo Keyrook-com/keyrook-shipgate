@@ -32,6 +32,8 @@ export interface GateClaims {
   issueKey: string;
   contextHash: string;
   approverAccountId: string;
+  /** Optional first co-signer account ID when Dual-Approver Quorum (2-of-N) was satisfied for prod-release. */
+  coApproverAccountId?: string;
   scope: GateScope;
   issuedAt: number;
   expiresAt: number;
@@ -41,6 +43,10 @@ export interface GateClaims {
 export interface ApprovedContextSnapshot {
   findingIds: string[];
   blockerKeys: string[];
+  /** Zero-secret digest of description text at approval time (when Scope-Drift Guard is enabled). */
+  descriptionDigest?: string;
+  /** Sorted Jira Fix Version names at approval time (when Scope-Drift Guard is enabled). */
+  fixVersions?: string[];
 }
 
 export interface GateRecord {
@@ -65,11 +71,20 @@ export interface GateRequest {
   maxUses: number;
 }
 
+export interface GateCoSignature {
+  accountId: string;
+  at: number;
+}
+
 export interface PendingGate extends GateRequest {
   gateId: string;
   requestedBy: string;
   requestedAt: number;
   contextHash: string;
+  /** Required distinct project admin approvals (2 when Dual-Approver Production Quorum is enabled). */
+  requiredApprovals?: number;
+  /** Co-signatures recorded so far while awaiting quorum completion. */
+  approvals?: GateCoSignature[];
 }
 
 export type GateVerdict =
@@ -169,6 +184,7 @@ export function approveGate(
     request: unknown;
     gateId: string;
     approverAccountId: string;
+    coApproverAccountId?: string;
     contextHash: string;
     now: number;
     requestedBy?: string;
@@ -180,6 +196,9 @@ export function approveGate(
   assertKey(key);
   const request = requireRequest(params.request);
   if (!params.approverAccountId) throw new GateError('INVALID_INPUT', 'approverAccountId is required');
+  if (params.coApproverAccountId && params.coApproverAccountId === params.approverAccountId) {
+    throw new GateError('SELF_APPROVAL', 'Dual-approver quorum requires two distinct administrators');
+  }
   if (!/^[0-9a-f]{64}$/.test(params.contextHash)) throw new GateError('INVALID_INPUT', 'contextHash must be a SHA-256 hex digest');
   if (params.requireSeparateApprover && params.requestedBy && params.requestedBy === params.approverAccountId) {
     throw new GateError('SELF_APPROVAL', 'This project requires a different person to approve the gate');
@@ -190,6 +209,7 @@ export function approveGate(
     issueKey: request.issueKey,
     contextHash: params.contextHash,
     approverAccountId: params.approverAccountId,
+    ...(params.coApproverAccountId ? { coApproverAccountId: params.coApproverAccountId } : {}),
     scope: request.scope,
     issuedAt: params.now,
     expiresAt: params.now + request.ttlMinutes * 60_000,
@@ -205,6 +225,8 @@ export function approveGate(
           approvedSnapshot: {
             findingIds: [...new Set(params.approvedSnapshot.findingIds)].sort(),
             blockerKeys: [...new Set(params.approvedSnapshot.blockerKeys)].sort(),
+            ...(params.approvedSnapshot.descriptionDigest ? { descriptionDigest: params.approvedSnapshot.descriptionDigest } : {}),
+            ...(params.approvedSnapshot.fixVersions ? { fixVersions: [...new Set(params.approvedSnapshot.fixVersions)].sort() } : {}),
           },
         }
       : {}),
@@ -216,6 +238,8 @@ export interface DriftDetails {
   resolvedFindingIds: string[];
   addedBlockers: string[];
   resolvedBlockers: string[];
+  /** Human-readable scope changes (description edits or Fix Version changes) detected by Scope-Drift Guard. */
+  scopeChanges: string[];
   summary: string[];
 }
 
@@ -225,6 +249,8 @@ export function describeContextDrift(
   current: {
     openFindings: ReadonlyArray<{ id: string; ruleName: string; severity: string; location: { kind: string; ref: string } }>;
     unresolvedBlockerKeys: readonly string[];
+    descriptionDigest?: string;
+    fixVersions?: readonly string[];
   },
 ): DriftDetails {
   if (!snapshot) {
@@ -233,6 +259,7 @@ export function describeContextDrift(
       resolvedFindingIds: [],
       addedBlockers: [],
       resolvedBlockers: [],
+      scopeChanges: [],
       summary: ['Risk context changed since approval (approved before drift snapshots were recorded); a lead must re-approve.'],
     };
   }
@@ -247,6 +274,19 @@ export function describeContextDrift(
   const resolvedFindingIds = snapshot.findingIds.filter((id) => !currFindingIds.has(id));
   const addedBlockers = [...currBlockers].filter((k) => !prevBlockers.has(k)).sort();
   const resolvedBlockers = [...prevBlockers].filter((k) => !currBlockers.has(k)).sort();
+  const scopeChanges: string[] = [];
+
+  if (snapshot.descriptionDigest && current.descriptionDigest && snapshot.descriptionDigest !== current.descriptionDigest) {
+    scopeChanges.push('Work item description was edited after gate approval');
+  }
+  if (snapshot.fixVersions && current.fixVersions) {
+    const prevVersions = [...new Set(snapshot.fixVersions)].sort();
+    const currVersions = [...new Set(current.fixVersions)].sort();
+    if (prevVersions.join('|') !== currVersions.join('|')) {
+      const show = (list: string[]) => (list.length > 0 ? list.join(', ') : 'none');
+      scopeChanges.push(`Fix Versions changed from [${show(prevVersions)}] to [${show(currVersions)}]`);
+    }
+  }
 
   const summary: string[] = [];
   if (addedSecrets.length > 0) {
@@ -267,10 +307,11 @@ export function describeContextDrift(
   if (resolvedBlockers.length > 0) {
     summary.push(`-${resolvedBlockers.length} blocker${resolvedBlockers.length === 1 ? '' : 's'} resolved since approval: ${resolvedBlockers.join(', ')}`);
   }
+  for (const sc of scopeChanges) summary.push(sc);
   if (summary.length === 0) {
     summary.push('Context hash changed since approval; a lead must re-approve.');
   }
-  return { addedSecrets, resolvedFindingIds, addedBlockers, resolvedBlockers, summary };
+  return { addedSecrets, resolvedFindingIds, addedBlockers, resolvedBlockers, scopeChanges, summary };
 }
 
 export interface VerifyOptions {
@@ -416,6 +457,7 @@ export function decodeReceipt(receipt: string): { claims: GateClaims; signature:
       isIssueKey(claims.issueKey) &&
       typeof claims.contextHash === 'string' &&
       typeof claims.approverAccountId === 'string' &&
+      (claims.coApproverAccountId === undefined || typeof claims.coApproverAccountId === 'string') &&
       isGateScope(claims.scope) &&
       Number.isFinite(claims.issuedAt) &&
       Number.isFinite(claims.expiresAt) &&

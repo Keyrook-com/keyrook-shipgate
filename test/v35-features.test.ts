@@ -182,6 +182,7 @@ describe('v3.5.0 enterprise policy: four-eyes & strict medium mode', () => {
 
     // A second project admin CAN approve the pending request.
     const approved = await shipgate.approveGate({ issueKey: 'SHIP-74', pendingGateId: req.pending.gateId }, LEAD_2, T0 + 4);
+    if (approved.status !== 'APPROVED') throw new Error('expected APPROVED');
     expect(approved.gate.approverAccountId).toBe('acc-lead-2');
     expect(approved.receipt.startsWith('sg1.')).toBe(true);
   });

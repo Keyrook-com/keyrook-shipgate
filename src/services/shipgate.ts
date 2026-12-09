@@ -8,8 +8,8 @@ import { cloudIdFrom, confluencePageAri, jiraIssueAri, projectKeyOf, userAri } f
 import { buildIssueAttestation, buildProjectAttestation, type ReleaseAttestation } from '../core/attestation';
 import { verifyAuditChain } from '../core/audit';
 import { computeFindingBlastRadius, detectPromptInjectionSignals, type FindingBlastRadius } from '../core/blast-radius';
-import { assessRelease, computeContextHash, type OpenFinding, type ShipAssessment, type Verdict } from '../core/context-engine';
-import { constantTimeEqual } from '../core/crypto-utils';
+import { assessRelease, computeContextHash, type OpenFinding, type ScopeBinding, type ShipAssessment, type Verdict } from '../core/context-engine';
+import { constantTimeEqual, sha256Hex } from '../core/crypto-utils';
 import {
   EMPTY_SIGNALS,
   applyConfluencePageMetadata,
@@ -28,7 +28,10 @@ import {
 import {
   buildReleaseTrainAttestation,
   parseReleaseMacroTarget,
+  signReleaseDecision,
   summarizeReleaseTrain,
+  verifyReleaseDecision,
+  type ReleaseDecisionRecord,
   type ReleaseTrainItem,
   type ReleaseTrainReport,
 } from '../core/release-train';
@@ -66,10 +69,10 @@ import {
   validateProjectPolicy,
   type ProjectPolicy,
 } from '../core/policy';
-import { summarizeProject, toGateView, type GateView, type ProjectSummary } from '../core/project-summary';
+import { summarizeProject, toGateView, upsertProjectTrend, type GateView, type ProjectSummary, type ProjectTrendPoint } from '../core/project-summary';
 import { sanitizeDraftText, type SanitizeResult } from '../core/sanitizer';
 import { redactText, scanText, type ScanLocation, type SecretFinding } from '../core/secret-scanner';
-import { adfToText, redactAdfDocument, redactTextByFingerprint, storageToText } from '../core/text-extract';
+import { adfToText, extractCustomFieldTexts, redactAdfDocument, redactTextByFingerprint, storageToText } from '../core/text-extract';
 import * as atl from './atlassian';
 import * as store from './storage';
 
@@ -145,6 +148,25 @@ async function guarded<T>(operation: () => Promise<T>, notFound: string): Promis
   }
 }
 
+/** Zero-secret Scope-Drift Guard binding (description SHA-256 prefix + sorted Fix Versions) when enabled by project policy. */
+function scopeBindingOf(issue: atl.JiraIssue, policy: ProjectPolicy): ScopeBinding | undefined {
+  if (!policy.invalidateOnScopeChange) return undefined;
+  const normalizedDesc = adfToText(issue.fields.description).replace(/\s+/g, ' ').trim();
+  const rawVersions = Array.isArray(issue.fields.fixVersions)
+    ? issue.fields.fixVersions
+    : Array.isArray(issue.fields.fixversions)
+      ? issue.fields.fixversions
+      : [];
+  const fixVersions = rawVersions
+    .map((v) => (typeof v?.name === 'string' ? v.name.trim() : ''))
+    .filter(Boolean)
+    .sort();
+  return {
+    descriptionDigest: sha256Hex(normalizedDesc).slice(0, 16),
+    fixVersions,
+  };
+}
+
 // ───────────────────────────── Scanning ─────────────────────────────
 
 export interface IssueScan {
@@ -153,6 +175,8 @@ export interface IssueScan {
   newFindings: StoredFinding[];
   /** Ephemeral in-memory comment plain text used for prompt-injection checks (never persisted). */
   commentTexts?: string[];
+  /** Ephemeral in-memory custom field plain text used for prompt-injection checks (never persisted). */
+  customFieldTexts?: string[];
 }
 
 export async function scanIssue(issueKeyInput: unknown, caller: Caller, now = Date.now()): Promise<IssueScan> {
@@ -168,9 +192,18 @@ export async function scanIssue(issueKeyInput: unknown, caller: Caller, now = Da
   const scanned: SecretFinding[] = [];
   const refs = new Set<string>();
   const commentTexts: string[] = [];
+  const customFieldTexts: string[] = [];
   const scanInto = (text: string, location: ScanLocation) => {
     refs.add(locationRef(location));
-    scanned.push(...scanText(text, { location, fingerprintKey, allowlist: policy.allowlist, customPrefixes: policy.customPrefixes }).findings);
+    scanned.push(
+      ...scanText(text, {
+        location,
+        fingerprintKey,
+        allowlist: policy.allowlist,
+        customPrefixes: policy.customPrefixes,
+        includeCompliancePii: policy.detectCompliancePii,
+      }).findings,
+    );
   };
   scanInto(issue.fields.summary ?? '', { kind: 'jira-summary', ref: issueKey });
   scanInto(adfToText(issue.fields.description), { kind: 'jira-description', ref: issueKey });
@@ -178,6 +211,10 @@ export async function scanIssue(issueKeyInput: unknown, caller: Caller, now = Da
     const commentText = adfToText(comment.body);
     if (commentText) commentTexts.push(commentText);
     scanInto(commentText, { kind: 'jira-comment', ref: comment.id, parentRef: issueKey });
+  }
+  for (const cf of extractCustomFieldTexts(issue.fields)) {
+    customFieldTexts.push(cf.text);
+    scanInto(cf.text, { kind: 'jira-custom-field', ref: cf.fieldKey, parentRef: issueKey });
   }
 
   const existing = await store.getIssueScan(issueKey);
@@ -192,7 +229,7 @@ export async function scanIssue(issueKeyInput: unknown, caller: Caller, now = Da
     findings: merged.findings,
   };
   await store.saveIssueScan(record);
-  return { issue, record, newFindings: merged.findings.filter((f) => merged.newIds.includes(f.id)), commentTexts };
+  return { issue, record, newFindings: merged.findings.filter((f) => merged.newIds.includes(f.id)), commentTexts, customFieldTexts };
 }
 
 export interface PageScan {
@@ -207,13 +244,14 @@ export async function scanPage(
   now = Date.now(),
   allowlist?: readonly string[],
   customPrefixes?: readonly string[],
+  includeCompliancePii = false,
 ): Promise<PageScan> {
   if (!/^\d{1,20}$/.test(pageId)) throw new ShipGateError('INVALID_INPUT', 'pageId must be a numeric Confluence page id');
   const page = await guarded(() => atl.getConfluencePage(caller.principal, pageId), `Page ${pageId} was not found or you cannot see it`);
   const fingerprintKey = await store.derivedKey('fingerprint');
   const location: ScanLocation = { kind: 'confluence-page', ref: pageId };
   const text = `${page.title ?? ''}\n${storageToText(page.body?.storage?.value)}`;
-  const scanned = scanText(text, { location, fingerprintKey, allowlist, customPrefixes }).findings;
+  const scanned = scanText(text, { location, fingerprintKey, allowlist, customPrefixes, includeCompliancePii }).findings;
   const existing = await store.getPageScan(pageId);
   const merged = mergeFindings(existing?.findings ?? [], scanned, new Set([locationRef(location)]), now);
   const record: store.PageScanRecord = {
@@ -413,6 +451,7 @@ async function gatherContext(
   now: number,
   allowlist?: readonly string[],
   customPrefixes?: readonly string[],
+  includeCompliancePii = false,
 ): Promise<GatheredContext> {
   const remoteLinks = await atl.getRemoteLinks(caller.principal, issue.key).catch(() => []);
   const linked = parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS);
@@ -424,7 +463,7 @@ async function gatherContext(
   await Promise.all(
     linked.map(async (doc) => {
       try {
-        const { page, record, newFindings } = await scanPage(doc.pageId, caller, now, allowlist, customPrefixes);
+        const { page, record, newFindings } = await scanPage(doc.pageId, caller, now, allowlist, customPrefixes, includeCompliancePii);
         if (newFindings.length > 0) await flagPageFindings(doc.pageId, newFindings, caller.accountId || 'app', now);
         pageScans.push(record);
         const bodyText = storageToText(page.body?.storage?.value);
@@ -473,6 +512,7 @@ export interface Evaluation {
   gates: GateStatusView[];
   pending: PendingGate[];
   policy: ProjectPolicy;
+  scopeBinding?: ScopeBinding;
   evaluatedAt: number;
 }
 
@@ -537,12 +577,18 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
   const policy = await projectPolicy(record.projectKey);
   // Any path that discovers a new leak flags it, not only the product trigger.
   if (scan.newFindings.length > 0) await flagIssue(scan, caller.accountId || 'app', now);
-  const context = await gatherContext(issue, caller, now, policy.allowlist, policy.customPrefixes);
+  const context = await gatherContext(issue, caller, now, policy.allowlist, policy.customPrefixes, policy.detectCompliancePii);
   const allFindings = [...record.findings, ...context.pageScans.flatMap((p) => p.findings)];
   const openStored = openFindings(allFindings);
   const open: OpenFinding[] = openStored.map((f) => ({ id: f.id, ruleId: f.ruleId, severity: f.severity, location: f.location }));
   const unresolved = context.signals.blockers.filter((b) => b.statusCategory !== 'done').map((b) => b.key);
-  const contextHash = computeContextHash({ issueKey: issue.key, openFindings: open, unresolvedBlockerKeys: unresolved });
+  const scopeBinding = scopeBindingOf(issue, policy);
+  const contextHash = computeContextHash({
+    issueKey: issue.key,
+    openFindings: open,
+    unresolvedBlockerKeys: unresolved,
+    ...(scopeBinding ? { scopeBinding } : {}),
+  });
 
   const gateKey = await store.derivedKey('gate-signing');
   const [gates, pending, blastRadius] = await Promise.all([
@@ -566,6 +612,7 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
     signals: context.signals,
     twgStatus: context.twgStatus,
     hasActiveApproval: activeValidGates > 0,
+    ...(scopeBinding ? { scopeBinding } : {}),
     now,
   }, toShipPolicy(policy));
 
@@ -573,6 +620,7 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
     issue.fields.summary,
     adfToText(issue.fields.description),
     ...(scan.commentTexts ?? []),
+    ...(scan.customFieldTexts ?? []),
     ...context.docs.map((d) => d.title),
     ...context.pageTexts,
   ]);
@@ -599,6 +647,7 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
     gates: gateViews,
     pending: pending.sort((a, b) => b.requestedAt - a.requestedAt),
     policy,
+    ...(scopeBinding ? { scopeBinding } : {}),
     evaluatedAt: now,
   };
 }
@@ -645,12 +694,16 @@ export async function requestGate(input: unknown, caller: Caller, now = Date.now
   });
   if (!validated.ok) throw new ShipGateError('INVALID_INPUT', validated.errors.join('; '));
   const evaluation = await evaluate(validated.value.issueKey, caller, now);
-  const pending = createPendingGate(validated.value, {
+  const basePending = createPendingGate(validated.value, {
     gateId: randomUUID(),
     requestedBy: caller.accountId,
     now,
     contextHash: evaluation.assessment.contextHash,
   });
+  const pending: PendingGate =
+    policy.requireDualProdApproval && validated.value.scope === 'prod-release'
+      ? { ...basePending, requiredApprovals: 2, approvals: [] }
+      : basePending;
   await store.savePending(pending);
   await store.recordAudit(evaluation.issue.projectKey, {
     at: now,
@@ -658,12 +711,32 @@ export async function requestGate(input: unknown, caller: Caller, now = Date.now
     actor: caller.accountId,
     issueKey: pending.issueKey,
     gateId: pending.gateId,
-    detail: { scope: pending.scope, ttlMinutes: pending.ttlMinutes, maxUses: pending.maxUses, via: caller.via },
+    detail: {
+      scope: pending.scope,
+      ttlMinutes: pending.ttlMinutes,
+      maxUses: pending.maxUses,
+      ...(pending.requiredApprovals === 2 ? { requiredApprovals: 2 } : {}),
+      via: caller.via,
+    },
   });
   return { pending, verdict: evaluation.assessment.verdict, score: evaluation.assessment.score };
 }
 
-export async function approveGate(input: unknown, caller: Caller, now = Date.now()) {
+export type ApproveGateResult =
+  | {
+      status: 'APPROVED';
+      gate: GateView;
+      receipt: string;
+    }
+  | {
+      status: 'AWAITING_SECOND_APPROVER';
+      pending: PendingGate;
+      approvalsCount: number;
+      requiredApprovals: number;
+      resetDueToDrift?: boolean;
+    };
+
+export async function approveGate(input: unknown, caller: Caller, now = Date.now()): Promise<ApproveGateResult> {
   requireUser(caller);
   const source = (input ?? {}) as Record<string, unknown>;
   const pendingGateId = typeof source.pendingGateId === 'string' ? source.pendingGateId : undefined;
@@ -705,18 +778,81 @@ export async function approveGate(input: unknown, caller: Caller, now = Date.now
     throw new ShipGateError('BLOCKED', `Cannot approve while the work item is ${verdict}: ${evaluation.assessment.reasons[0] ?? ''}`);
   }
 
+  let coApproverAccountId: string | undefined;
+  const needsDualQuorum = evaluation.policy.requireDualProdApproval && validated.value.scope === 'prod-release';
+  if (needsDualQuorum) {
+    const rawApprovals = pending?.approvals ?? [];
+    const contextMatches = Boolean(pending && constantTimeEqual(pending.contextHash, evaluation.assessment.contextHash));
+    const effectiveApprovals = contextMatches ? rawApprovals : [];
+    const resetDueToDrift = rawApprovals.length > 0 && !contextMatches;
+
+    if (effectiveApprovals.some((a) => a.accountId === caller.accountId)) {
+      throw new ShipGateError(
+        'FORBIDDEN',
+        'You already co-signed this production gate; a second distinct project administrator must complete the 2-of-2 quorum',
+      );
+    }
+
+    if (effectiveApprovals.length === 0) {
+      const nextPending: PendingGate = {
+        ...(pending ??
+          createPendingGate(validated.value, {
+            gateId: randomUUID(),
+            requestedBy: caller.accountId,
+            now,
+            contextHash: evaluation.assessment.contextHash,
+          })),
+        contextHash: evaluation.assessment.contextHash,
+        requiredApprovals: 2,
+        approvals: [{ accountId: caller.accountId, at: now }],
+      };
+      await store.savePending(nextPending);
+      await store.recordAudit(evaluation.issue.projectKey, {
+        at: now,
+        type: 'GATE_COSIGNED',
+        actor: caller.accountId,
+        issueKey,
+        gateId: nextPending.gateId,
+        detail: {
+          scope: nextPending.scope,
+          approvals: 1,
+          requiredApprovals: 2,
+          contextHash: nextPending.contextHash,
+          ...(resetDueToDrift ? { resetDueToDrift: true } : {}),
+          via: caller.via,
+        },
+      });
+      return {
+        status: 'AWAITING_SECOND_APPROVER',
+        pending: nextPending,
+        approvalsCount: 1,
+        requiredApprovals: 2,
+        ...(resetDueToDrift ? { resetDueToDrift: true } : {}),
+      };
+    }
+
+    coApproverAccountId = effectiveApprovals[0]!.accountId;
+  }
+
   const openAtApproval = openFindings(evaluation.findings);
   const gate = signGate(
     {
       request: validated.value,
       gateId: pending?.gateId ?? randomUUID(),
       approverAccountId: caller.accountId,
+      ...(coApproverAccountId ? { coApproverAccountId } : {}),
       contextHash: evaluation.assessment.contextHash,
       now,
       ...(pending ? { requestedBy: pending.requestedBy } : {}),
       approvedSnapshot: {
         findingIds: openAtApproval.map((f) => f.id),
         blockerKeys: evaluation.unresolvedBlockerKeys,
+        ...(evaluation.scopeBinding
+          ? {
+              descriptionDigest: evaluation.scopeBinding.descriptionDigest,
+              fixVersions: [...evaluation.scopeBinding.fixVersions],
+            }
+          : {}),
       },
     },
     await store.derivedKey('gate-signing'),
@@ -735,6 +871,7 @@ export async function approveGate(input: unknown, caller: Caller, now = Date.now
       maxUses: gate.claims.maxUses,
       contextHash: gate.claims.contextHash,
       score: evaluation.assessment.score,
+      ...(coApproverAccountId ? { quorum: '2/2' } : {}),
     },
   });
   const activeCount = evaluation.gates.filter((g) => g.check.valid).length + 1;
@@ -751,7 +888,7 @@ export async function approveGate(input: unknown, caller: Caller, now = Date.now
     activeCount,
     now,
   );
-  return { gate: toGateView(gate, now), receipt: encodeReceipt(gate) };
+  return { status: 'APPROVED', gate: toGateView(gate, now), receipt: encodeReceipt(gate) };
 }
 
 async function loadGate(issueKey: string, gateId: string): Promise<GateRecord> {
@@ -832,6 +969,12 @@ export async function checkGate(input: unknown, caller: Caller, options: { consu
       ? describeContextDrift(gate.approvedSnapshot, {
           openFindings: openFindings(evaluation.findings),
           unresolvedBlockerKeys: evaluation.unresolvedBlockerKeys,
+          ...(evaluation.scopeBinding
+            ? {
+                descriptionDigest: evaluation.scopeBinding.descriptionDigest,
+                fixVersions: evaluation.scopeBinding.fixVersions,
+              }
+            : {}),
         })
       : null;
 
@@ -995,6 +1138,12 @@ export async function inspectGate(input: unknown, caller: Caller, now = Date.now
       ? describeContextDrift(gate.approvedSnapshot, {
           openFindings: openFindings(evaluation.findings),
           unresolvedBlockerKeys: evaluation.unresolvedBlockerKeys,
+          ...(evaluation.scopeBinding
+            ? {
+                descriptionDigest: evaluation.scopeBinding.descriptionDigest,
+                fixVersions: evaluation.scopeBinding.fixVersions,
+              }
+            : {}),
         })
       : undefined;
   return report(check.verdict, gate, check, drift);
@@ -1279,7 +1428,11 @@ export async function postSanitizedComment(input: unknown, caller: Caller, now =
   }
   await guarded(() => atl.getIssue('user', issueKey), `Work item ${issueKey} was not found or you cannot see it`);
   const policy = await projectPolicy(projectKeyOf(issueKey));
-  const sanitized = sanitizeDraftText(source.text, { allowlist: policy.allowlist, customPrefixes: policy.customPrefixes });
+  const sanitized = sanitizeDraftText(source.text, {
+    allowlist: policy.allowlist,
+    customPrefixes: policy.customPrefixes,
+    includeCompliancePii: policy.detectCompliancePii,
+  });
   const lines = sanitized.sanitizedText.split(/\r?\n/);
   await guarded(() => atl.addIssueComment('user', issueKey, adfParagraphs(...lines)), `Could not post comment to ${issueKey}`);
   await store.recordAudit(projectKeyOf(issueKey), {
@@ -1317,7 +1470,7 @@ export async function redactSecretInJira(input: unknown, caller: Caller, now = D
   if (!record || !target) throw new ShipGateError('NOT_FOUND', 'Finding not found on this work item');
   if (target.status !== 'OPEN') throw new ShipGateError('CONFLICT', 'Only open findings can be redacted in Jira');
   if (target.location.kind === 'confluence-page' || target.location.kind === 'text') {
-    throw new ShipGateError('INVALID_INPUT', 'In-place redaction is available for Jira summaries, descriptions, and comments');
+    throw new ShipGateError('INVALID_INPUT', 'In-place redaction is available for Jira summaries, descriptions, comments, and custom fields');
   }
 
   const projectKey = issue.fields.project?.key ?? projectKeyOf(issueKey);
@@ -1325,6 +1478,7 @@ export async function redactSecretInJira(input: unknown, caller: Caller, now = D
   const redactOpts = {
     allowlist: policy.allowlist,
     customPrefixes: policy.customPrefixes,
+    includeCompliancePii: policy.detectCompliancePii,
     fingerprintKey,
     targetFingerprint: target.fingerprint,
   };
@@ -1362,6 +1516,29 @@ export async function redactSecretInJira(input: unknown, caller: Caller, now = D
         () => atl.updateIssueComment('user', issueKey, commentId, res.document),
         `You do not have Jira permission to edit comment ${commentId} on ${issueKey}`,
       );
+    }
+  } else if (target.location.kind === 'jira-custom-field') {
+    const fieldKey = target.location.ref;
+    if (!/^customfield_\d{1,12}$/.test(fieldKey)) throw new ShipGateError('INVALID_INPUT', 'Invalid Jira custom field reference');
+    const rawVal = issue.fields[fieldKey];
+    if (typeof rawVal === 'string') {
+      const res = redactTextByFingerprint(rawVal, redactOpts);
+      redactedCount = res.redactedCount;
+      if (redactedCount > 0) {
+        await guarded(
+          () => atl.updateIssueCustomField('user', issueKey, fieldKey, res.text),
+          `You do not have Jira permission to edit ${fieldKey} on ${issueKey}`,
+        );
+      }
+    } else if (rawVal && typeof rawVal === 'object' && (rawVal as { type?: unknown }).type === 'doc') {
+      const res = redactAdfDocument(rawVal, redactOpts);
+      redactedCount = res.redactedCount;
+      if (redactedCount > 0) {
+        await guarded(
+          () => atl.updateIssueCustomField('user', issueKey, fieldKey, res.document),
+          `You do not have Jira permission to edit ${fieldKey} on ${issueKey}`,
+        );
+      }
     }
   }
 
@@ -1406,14 +1583,17 @@ export async function projectOverview(projectKey: string, caller: Caller, now = 
   if (!(await atl.currentUserCanBrowseProject(projectKey).catch(() => false))) {
     throw new ShipGateError('NOT_FOUND', `Project ${projectKey} was not found or you cannot see it`);
   }
-  const [scans, gates, pending, audit, storedPolicy] = await Promise.all([
+  const [scans, gates, pending, audit, storedPolicy, storedTrend] = await Promise.all([
     store.listIssueScans(projectKey),
     store.listGates(`${projectKey}-`),
     store.listPending(`${projectKey}-`),
     store.listAudit(projectKey, 100),
     store.getProjectPolicy(projectKey),
+    store.getProjectTrend(projectKey).catch(() => undefined),
   ]);
   const summary: ProjectSummary = summarizeProject(projectKey, scans, gates, pending, now);
+  const trend: ProjectTrendPoint[] = upsertProjectTrend(storedTrend, summary, now);
+  await store.saveProjectTrend(projectKey, trend).catch(() => undefined);
   const openByIssue = new Map(scans.map((s) => [s.issueKey, openFindings(s.findings)]));
   const gateViews = gates
     .map((g) => {
@@ -1428,6 +1608,7 @@ export async function projectOverview(projectKey: string, caller: Caller, now = 
     .slice(0, 20);
   return {
     summary,
+    trend,
     gates: gateViews,
     pending: pending.sort((a, b) => b.requestedAt - a.requestedAt).slice(0, 20),
     audit,
@@ -1469,6 +1650,9 @@ export async function saveProjectPolicy(projectKeyInput: unknown, input: unknown
       autoCommentOnLeak: validated.value.autoCommentOnLeak,
       requireSeparateApprover: validated.value.requireSeparateApprover,
       blockOnMediumSecrets: validated.value.blockOnMediumSecrets,
+      invalidateOnScopeChange: validated.value.invalidateOnScopeChange,
+      requireDualProdApproval: validated.value.requireDualProdApproval,
+      detectCompliancePii: validated.value.detectCompliancePii,
       allowlist: validated.value.allowlist.join(','),
       customPrefixes: validated.value.customPrefixes.join(','),
     },
@@ -1476,14 +1660,41 @@ export async function saveProjectPolicy(projectKeyInput: unknown, input: unknown
   return { policy: validated.value, changed: true, changes };
 }
 
-export async function scanProject(projectKey: string, caller: Caller, now = Date.now()) {
+export async function scanProject(
+  projectKey: string,
+  caller: Caller,
+  now = Date.now(),
+  options: { mode?: atl.ProjectScanMode; customJql?: string } = {},
+) {
   requireUser(caller);
-  const issueKeys = await guarded(() => atl.searchRecentIssueKeys('user', projectKey, 20), `Project ${projectKey} was not found`);
+  const safeProject = requireProjectKey(projectKey);
+  if (!(await atl.currentUserCanBrowseProject(safeProject).catch(() => false))) {
+    throw new ShipGateError('NOT_FOUND', `Project ${safeProject} was not found or you cannot see it`);
+  }
+  const mode: atl.ProjectScanMode =
+    options.mode === 'backfill-90d' || options.mode === 'custom-jql' ? options.mode : 'recent';
+  const customJql = typeof options.customJql === 'string' ? options.customJql.trim() : undefined;
+  let issueKeys: string[];
+  try {
+    issueKeys = await atl.searchProjectIssueKeys('user', safeProject, {
+      mode,
+      ...(customJql ? { customJql } : {}),
+      max: mode === 'recent' ? 20 : 50,
+    });
+  } catch (error) {
+    if (error instanceof atl.AtlassianError && error.status === 400) {
+      throw new ShipGateError('INVALID_INPUT', 'Invalid Jira JQL filter syntax (omit ORDER BY; project scope is added automatically)');
+    }
+    if (error instanceof atl.AtlassianError && error.isNotFoundOrForbidden) {
+      throw new ShipGateError('NOT_FOUND', `Project ${safeProject} was not found`);
+    }
+    throw error;
+  }
   let scannedIssues = 0;
   let newFindings = 0;
   const queue = [...issueKeys];
   await Promise.all(
-    Array.from({ length: 4 }, async () => {
+    Array.from({ length: 5 }, async () => {
       for (let key = queue.shift(); key; key = queue.shift()) {
         const result = await scanIssue(key, caller, now).catch(() => null);
         if (!result) continue;
@@ -1494,7 +1705,7 @@ export async function scanProject(projectKey: string, caller: Caller, now = Date
       }
     }),
   );
-  return { scannedIssues, newFindings };
+  return { scannedIssues, newFindings, mode };
 }
 
 /** Adds the alert label, optional redacted warning comment, and an audit event for newly claimed findings on an issue. */
@@ -1575,7 +1786,7 @@ export async function validateWorkflowTransition(
       const pageFindings: StoredFinding[] = [];
       await Promise.all(
         linked.map(async (doc) => {
-          const pageScan = await scanPage(doc.pageId, caller, now, policy.allowlist, policy.customPrefixes).catch(() => null);
+          const pageScan = await scanPage(doc.pageId, caller, now, policy.allowlist, policy.customPrefixes, policy.detectCompliancePii).catch(() => null);
           if (pageScan) {
             if (pageScan.newFindings.length > 0) await flagPageFindings(doc.pageId, pageScan.newFindings, 'app', now);
             linkedDocs.push(applyConfluencePageMetadata(doc, pageScan.page));
@@ -1620,7 +1831,11 @@ export async function sanitizeDraft(textInput: unknown, caller: Caller, projectK
   requireUser(caller);
   if (typeof textInput !== 'string') throw new ShipGateError('INVALID_INPUT', 'Text to sanitize is required');
   const policy = projectKeyInput && PROJECT_KEY.test(projectKeyInput) ? await projectPolicy(projectKeyInput) : undefined;
-  return sanitizeDraftText(textInput, { allowlist: policy?.allowlist, customPrefixes: policy?.customPrefixes });
+  return sanitizeDraftText(textInput, {
+    allowlist: policy?.allowlist,
+    customPrefixes: policy?.customPrefixes,
+    includeCompliancePii: policy?.detectCompliancePii,
+  });
 }
 
 export interface PolicySimulationResult {
@@ -1646,6 +1861,7 @@ export async function simulatePolicyDraft(input: unknown, caller: Caller): Promi
     throw new ShipGateError('INVALID_INPUT', 'Paste a sample snippet to test against the draft policy');
   }
   const blockOnMedium = Boolean(body.blockOnMediumSecrets);
+  const includeCompliancePii = Boolean(body.detectCompliancePii);
   const rawAllowlist = Array.isArray(body.allowlist) ? body.allowlist.filter((x): x is string => typeof x === 'string') : [];
   const rejectedAllowlistEntries: string[] = [];
   const allowlist: string[] = [];
@@ -1674,8 +1890,8 @@ export async function simulatePolicyDraft(input: unknown, caller: Caller): Promi
     if (customPrefixes.length >= 10) break;
   }
 
-  const baseline = sanitizeDraftText(body.text, { customPrefixes });
-  const withAllowlist = sanitizeDraftText(body.text, { allowlist, customPrefixes });
+  const baseline = sanitizeDraftText(body.text, { customPrefixes, includeCompliancePii });
+  const withAllowlist = sanitizeDraftText(body.text, { allowlist, customPrefixes, includeCompliancePii });
   const blockingSeverities = blockOnMedium ? new Set(['CRITICAL', 'HIGH', 'MEDIUM']) : new Set(['CRITICAL', 'HIGH']);
   const blockingCount = withAllowlist.findings.filter((f) => blockingSeverities.has(f.severity)).length;
   return {
@@ -1749,9 +1965,14 @@ export async function listProjectReleases(projectKeyInput: string, caller: Calle
   return atl.listProjectVersions('user', projectKey).catch(() => []);
 }
 
+export interface SignedReleaseDecisionView extends ReleaseDecisionRecord {
+  verified: boolean;
+}
+
 export interface ReleaseTrainEvaluation {
   report: ReleaseTrainReport;
   attestation: ReleaseAttestation;
+  decisions: SignedReleaseDecisionView[];
   auditChainOk: boolean;
   auditCount: number;
   auditHeadHash: string | null;
@@ -1837,18 +2058,109 @@ export async function evaluateReleaseVersion(
     evaluatedAt: now,
   });
 
-  const audit = await store.listAudit(projectKey, 100);
+  const [audit, rawDecisions, gateKey] = await Promise.all([
+    store.listAudit(projectKey, 100),
+    store.listReleaseDecisions(projectKey, versionName).catch(() => []),
+    store.derivedKey('gate-signing'),
+  ]);
+  const decisions: SignedReleaseDecisionView[] = rawDecisions.map((d) => ({ ...d, verified: verifyReleaseDecision(d, gateKey) }));
   const auditChain = verifyAuditChain([...audit].reverse());
   const auditHeadHash = audit[0]?.hash ?? null;
-  const attestation = buildReleaseTrainAttestation({ report, auditChain, auditHeadHash });
+  const attestation = buildReleaseTrainAttestation({ report, auditChain, auditHeadHash, latestDecision: decisions[0] ?? null });
 
   return {
     report,
     attestation,
+    decisions,
     auditChainOk: auditChain.ok,
     auditCount: audit.length,
     auditHeadHash: auditHeadHash ? auditHeadHash.slice(0, 12) : null,
   };
+}
+
+/**
+ * Cryptographically locks and signs an immutable, numbered Release-Train Go / Conditional-Go
+ * Decision Record (`#1`, `#2`, ...) with HMAC-SHA256 for SOC 2 / ISO 27001 change-advisory evidence.
+ * Fails closed whenever blocking secrets remain open.
+ */
+export async function signReleaseDecisionRecord(
+  input: { projectKey?: unknown; versionName?: unknown; rationale?: unknown; acknowledgedRisks?: unknown },
+  caller: Caller,
+  now = Date.now(),
+): Promise<{ decision: SignedReleaseDecisionView }> {
+  requireUser(caller);
+  const rawProject = typeof input.projectKey === 'string' ? input.projectKey.trim().toUpperCase() : '';
+  const projectKey = requireProjectKey(rawProject);
+  if (!(await atl.currentUserCanApprove(projectKey).catch(() => false))) {
+    throw new ShipGateError('FORBIDDEN', 'Only project or Jira administrators can lock and sign release-train decisions');
+  }
+  const evaluation = await evaluateReleaseVersion({ projectKey, versionName: input.versionName }, caller, now);
+  const { report } = evaluation;
+  if (report.verdict === 'NO_GO_SECRETS') {
+    throw new ShipGateError('BLOCKED', 'Cannot sign a release decision while unrotated blocking secrets remain open in this Fix Version');
+  }
+  if (report.verdict === 'EMPTY') {
+    throw new ShipGateError('INVALID_INPUT', 'Cannot sign a release decision for a Fix Version with zero work items');
+  }
+  const acknowledgedRisks = typeof input.acknowledgedRisks === 'string' ? input.acknowledgedRisks.trim() : '';
+  if (report.verdict !== 'GO' && acknowledgedRisks.length < 5) {
+    throw new ShipGateError(
+      'INVALID_INPUT',
+      'Provide a brief risk acknowledgement (at least 5 characters) to sign a Conditional Go decision',
+    );
+  }
+  const outcome = report.verdict === 'GO' ? 'APPROVED_GO' : 'CONDITIONAL_GO';
+  const [existing, gateKey, latestAudit] = await Promise.all([
+    store.listReleaseDecisions(projectKey, report.versionName),
+    store.derivedKey('gate-signing'),
+    store.listAudit(projectKey, 1),
+  ]);
+  const decisionNumber = (existing[0]?.decisionNumber ?? 0) + 1;
+  const record = signReleaseDecision(
+    {
+      decisionId: randomUUID(),
+      decisionNumber,
+      projectKey,
+      versionName: report.versionName,
+      outcome,
+      verdict: report.verdict,
+      readinessScore: report.readinessScore,
+      totalIssues: report.totalIssues,
+      shipReadyIssues: report.counts.shipReady,
+      openSecrets: report.counts.openSecrets,
+      blockingSecrets: report.counts.blockingSecrets,
+      driftedGates: report.counts.driftedGates,
+      truncated: report.truncated,
+      itemSnapshots: report.items.map((item) => ({
+        issueKey: item.issueKey,
+        verdict: item.verdict,
+        score: item.score,
+        openSecrets: item.openSecrets,
+      })),
+      rationale: typeof input.rationale === 'string' ? input.rationale : '',
+      acknowledgedRisks,
+      signedBy: caller.accountId,
+      signedAt: now,
+      auditHeadHash: latestAudit[0]?.hash ?? null,
+    },
+    gateKey,
+  );
+  await store.saveReleaseDecision(record);
+  await store.recordAudit(projectKey, {
+    at: now,
+    type: 'RELEASE_DECISION_SIGNED',
+    actor: caller.accountId,
+    detail: {
+      versionName: record.versionName,
+      decisionNumber: record.decisionNumber,
+      outcome: record.outcome,
+      verdict: record.verdict,
+      readinessScore: record.readinessScore,
+      totalIssues: record.totalIssues,
+      signaturePrefix: record.signature.slice(0, 16),
+    },
+  });
+  return { decision: { ...record, verified: true } };
 }
 
 /** Live release readiness (work item), release train (PROJECT@version), or security hygiene (project) card payload for the Confluence native macro. */
@@ -2042,12 +2354,18 @@ async function syncIssuePropertyFromScan(
   const openRefs: OpenFinding[] = open.map((f) => ({ id: f.id, ruleId: f.ruleId, severity: f.severity, location: f.location }));
   const blockers = parseJiraIssueLinks(scan.issue);
   const unresolved = blockers.filter((b) => b.statusCategory !== 'done').map((b) => b.key);
-  const contextHash = computeContextHash({ issueKey: scan.record.issueKey, openFindings: openRefs, unresolvedBlockerKeys: unresolved });
   const [gates, policy, gateKey] = await Promise.all([
     store.listGates(`${scan.record.issueKey}:`),
     projectPolicy(scan.record.projectKey),
     store.derivedKey('gate-signing'),
   ]);
+  const scopeBinding = scopeBindingOf(scan.issue, policy);
+  const contextHash = computeContextHash({
+    issueKey: scan.record.issueKey,
+    openFindings: openRefs,
+    unresolvedBlockerKeys: unresolved,
+    ...(scopeBinding ? { scopeBinding } : {}),
+  });
   const activeValidGates = gates.filter((g) => verifyGate(g, { key: gateKey, now, currentContextHash: contextHash }).valid).length;
   const assessment = assessRelease(
     {
@@ -2058,6 +2376,7 @@ async function syncIssuePropertyFromScan(
       signals: { ...EMPTY_SIGNALS, blockers, linkedDocs },
       twgStatus: 'unavailable',
       hasActiveApproval: activeValidGates > 0,
+      ...(scopeBinding ? { scopeBinding } : {}),
       now,
     },
     toShipPolicy(policy),
