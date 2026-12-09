@@ -42,6 +42,7 @@ describe('project policy', () => {
       requireSeparateApprover: false,
       blockOnMediumSecrets: false,
       allowlist: [],
+      customPrefixes: [],
     });
     expect(toShipPolicy(DEFAULT_PROJECT_POLICY)).toEqual(DEFAULT_POLICY);
     expect(normalizeProjectPolicy(undefined)).toEqual(DEFAULT_PROJECT_POLICY);
@@ -97,6 +98,7 @@ describe('project policy', () => {
       requireSeparateApprover: false,
       blockOnMediumSecrets: false,
       allowlist: [],
+      customPrefixes: [],
     });
     expect(normalizeProjectPolicy({ autoCommentOnLeak: true }).autoCommentOnLeak).toBe(true);
   });

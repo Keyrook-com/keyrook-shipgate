@@ -56,11 +56,20 @@ import {
   type GateVerdict,
   type PendingGate,
 } from '../core/gate-engine';
-import { POLICY_OPTIONS, normalizeProjectPolicy, policyChanges, toShipPolicy, validateProjectPolicy, type ProjectPolicy } from '../core/policy';
+import {
+  POLICY_OPTIONS,
+  isUnsafeAllowlistEntry,
+  isValidCustomPrefix,
+  normalizeProjectPolicy,
+  policyChanges,
+  toShipPolicy,
+  validateProjectPolicy,
+  type ProjectPolicy,
+} from '../core/policy';
 import { summarizeProject, toGateView, type GateView, type ProjectSummary } from '../core/project-summary';
 import { sanitizeDraftText, type SanitizeResult } from '../core/sanitizer';
 import { redactText, scanText, type ScanLocation, type SecretFinding } from '../core/secret-scanner';
-import { adfToText, storageToText } from '../core/text-extract';
+import { adfToText, redactAdfDocument, redactTextByFingerprint, storageToText } from '../core/text-extract';
 import * as atl from './atlassian';
 import * as store from './storage';
 
@@ -142,6 +151,8 @@ export interface IssueScan {
   issue: atl.JiraIssue;
   record: store.IssueScanRecord;
   newFindings: StoredFinding[];
+  /** Ephemeral in-memory comment plain text used for prompt-injection checks (never persisted). */
+  commentTexts?: string[];
 }
 
 export async function scanIssue(issueKeyInput: unknown, caller: Caller, now = Date.now()): Promise<IssueScan> {
@@ -156,14 +167,17 @@ export async function scanIssue(issueKeyInput: unknown, caller: Caller, now = Da
 
   const scanned: SecretFinding[] = [];
   const refs = new Set<string>();
+  const commentTexts: string[] = [];
   const scanInto = (text: string, location: ScanLocation) => {
     refs.add(locationRef(location));
-    scanned.push(...scanText(text, { location, fingerprintKey, allowlist: policy.allowlist }).findings);
+    scanned.push(...scanText(text, { location, fingerprintKey, allowlist: policy.allowlist, customPrefixes: policy.customPrefixes }).findings);
   };
   scanInto(issue.fields.summary ?? '', { kind: 'jira-summary', ref: issueKey });
   scanInto(adfToText(issue.fields.description), { kind: 'jira-description', ref: issueKey });
   for (const comment of comments) {
-    scanInto(adfToText(comment.body), { kind: 'jira-comment', ref: comment.id, parentRef: issueKey });
+    const commentText = adfToText(comment.body);
+    if (commentText) commentTexts.push(commentText);
+    scanInto(commentText, { kind: 'jira-comment', ref: comment.id, parentRef: issueKey });
   }
 
   const existing = await store.getIssueScan(issueKey);
@@ -178,7 +192,7 @@ export async function scanIssue(issueKeyInput: unknown, caller: Caller, now = Da
     findings: merged.findings,
   };
   await store.saveIssueScan(record);
-  return { issue, record, newFindings: merged.findings.filter((f) => merged.newIds.includes(f.id)) };
+  return { issue, record, newFindings: merged.findings.filter((f) => merged.newIds.includes(f.id)), commentTexts };
 }
 
 export interface PageScan {
@@ -187,13 +201,19 @@ export interface PageScan {
   newFindings: StoredFinding[];
 }
 
-export async function scanPage(pageId: string, caller: Caller, now = Date.now(), allowlist?: readonly string[]): Promise<PageScan> {
+export async function scanPage(
+  pageId: string,
+  caller: Caller,
+  now = Date.now(),
+  allowlist?: readonly string[],
+  customPrefixes?: readonly string[],
+): Promise<PageScan> {
   if (!/^\d{1,20}$/.test(pageId)) throw new ShipGateError('INVALID_INPUT', 'pageId must be a numeric Confluence page id');
   const page = await guarded(() => atl.getConfluencePage(caller.principal, pageId), `Page ${pageId} was not found or you cannot see it`);
   const fingerprintKey = await store.derivedKey('fingerprint');
   const location: ScanLocation = { kind: 'confluence-page', ref: pageId };
   const text = `${page.title ?? ''}\n${storageToText(page.body?.storage?.value)}`;
-  const scanned = scanText(text, { location, fingerprintKey, allowlist }).findings;
+  const scanned = scanText(text, { location, fingerprintKey, allowlist, customPrefixes }).findings;
   const existing = await store.getPageScan(pageId);
   const merged = mergeFindings(existing?.findings ?? [], scanned, new Set([locationRef(location)]), now);
   const record: store.PageScanRecord = {
@@ -224,6 +244,8 @@ interface GatheredContext {
   signals: ContextSignals;
   twgStatus: TwgStatus;
   pageScans: store.PageScanRecord[];
+  /** Ephemeral plain text of linked Confluence pages used for prompt-injection checks (never persisted). */
+  pageTexts: string[];
   docs: DocView[];
   ownerWorkload: OwnerWorkload | null;
 }
@@ -385,19 +407,28 @@ async function flagPageFindings(pageId: string, newFindings: readonly StoredFind
   });
 }
 
-async function gatherContext(issue: atl.JiraIssue, caller: Caller, now: number, allowlist?: readonly string[]): Promise<GatheredContext> {
+async function gatherContext(
+  issue: atl.JiraIssue,
+  caller: Caller,
+  now: number,
+  allowlist?: readonly string[],
+  customPrefixes?: readonly string[],
+): Promise<GatheredContext> {
   const remoteLinks = await atl.getRemoteLinks(caller.principal, issue.key).catch(() => []);
   const linked = parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS);
 
   const pageScans: store.PageScanRecord[] = [];
+  const pageTexts: string[] = [];
   const restDocs: LinkedDoc[] = [];
   const accessible = new Set<string>();
   await Promise.all(
     linked.map(async (doc) => {
       try {
-        const { page, record, newFindings } = await scanPage(doc.pageId, caller, now, allowlist);
+        const { page, record, newFindings } = await scanPage(doc.pageId, caller, now, allowlist, customPrefixes);
         if (newFindings.length > 0) await flagPageFindings(doc.pageId, newFindings, caller.accountId || 'app', now);
         pageScans.push(record);
+        const bodyText = storageToText(page.body?.storage?.value);
+        if (bodyText) pageTexts.push(bodyText);
         accessible.add(doc.pageId);
         restDocs.push(applyConfluencePageMetadata(doc, page));
       } catch {
@@ -422,7 +453,7 @@ async function gatherContext(issue: atl.JiraIssue, caller: Caller, now: number, 
     openFindings: openByPage.get(doc.pageId) ?? 0,
     accessible: accessible.has(doc.pageId),
   }));
-  return { signals, twgStatus: twg.status, pageScans, docs, ownerWorkload: twg.ownerWorkload };
+  return { signals, twgStatus: twg.status, pageScans, pageTexts, docs, ownerWorkload: twg.ownerWorkload };
 }
 
 export interface GateStatusView extends GateView {
@@ -506,7 +537,7 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
   const policy = await projectPolicy(record.projectKey);
   // Any path that discovers a new leak flags it, not only the product trigger.
   if (scan.newFindings.length > 0) await flagIssue(scan, caller.accountId || 'app', now);
-  const context = await gatherContext(issue, caller, now, policy.allowlist);
+  const context = await gatherContext(issue, caller, now, policy.allowlist, policy.customPrefixes);
   const allFindings = [...record.findings, ...context.pageScans.flatMap((p) => p.findings)];
   const openStored = openFindings(allFindings);
   const open: OpenFinding[] = openStored.map((f) => ({ id: f.id, ruleId: f.ruleId, severity: f.severity, location: f.location }));
@@ -541,7 +572,9 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
   const promptInjectionWarnings = detectPromptInjectionSignals([
     issue.fields.summary,
     adfToText(issue.fields.description),
+    ...(scan.commentTexts ?? []),
     ...context.docs.map((d) => d.title),
+    ...context.pageTexts,
   ]);
 
   await syncIssueProperty(issue.key, assessment, open.length, activeValidGates, now);
@@ -1246,7 +1279,7 @@ export async function postSanitizedComment(input: unknown, caller: Caller, now =
   }
   await guarded(() => atl.getIssue('user', issueKey), `Work item ${issueKey} was not found or you cannot see it`);
   const policy = await projectPolicy(projectKeyOf(issueKey));
-  const sanitized = sanitizeDraftText(source.text, { allowlist: policy.allowlist });
+  const sanitized = sanitizeDraftText(source.text, { allowlist: policy.allowlist, customPrefixes: policy.customPrefixes });
   const lines = sanitized.sanitizedText.split(/\r?\n/);
   await guarded(() => atl.addIssueComment('user', issueKey, adfParagraphs(...lines)), `Could not post comment to ${issueKey}`);
   await store.recordAudit(projectKeyOf(issueKey), {
@@ -1262,6 +1295,106 @@ export async function postSanitizedComment(input: unknown, caller: Caller, now =
     findingsScrubbed: sanitized.findingsCount,
     totalOccurrences: sanitized.totalOccurrences,
     sanitizedText: sanitized.sanitizedText,
+  };
+}
+
+/**
+ * 1-click in-place Jira redaction: scrubs ONLY the targeted exposed credential
+ * out of a Jira summary, description (ADF), or comment (ADF) using the signed-in
+ * user's own Jira edit permissions (`asUser`), while keeping the finding OPEN
+ * (`Removed, not rotated`) so teams still rotate the credential at its issuer.
+ */
+export async function redactSecretInJira(input: unknown, caller: Caller, now = Date.now()) {
+  requireUser(caller);
+  const source = (input ?? {}) as Record<string, unknown>;
+  const issueKey = requireIssueKey(source.issueKey);
+  const findingId = typeof source.findingId === 'string' ? source.findingId : '';
+  if (!findingId) throw new ShipGateError('INVALID_INPUT', 'findingId is required');
+
+  const issue = await guarded(() => atl.getIssue('user', issueKey), `Work item ${issueKey} was not found or you cannot see it`);
+  const record = await store.getIssueScan(issueKey);
+  const target = record?.findings.find((f) => f.id === findingId);
+  if (!record || !target) throw new ShipGateError('NOT_FOUND', 'Finding not found on this work item');
+  if (target.status !== 'OPEN') throw new ShipGateError('CONFLICT', 'Only open findings can be redacted in Jira');
+  if (target.location.kind === 'confluence-page' || target.location.kind === 'text') {
+    throw new ShipGateError('INVALID_INPUT', 'In-place redaction is available for Jira summaries, descriptions, and comments');
+  }
+
+  const projectKey = issue.fields.project?.key ?? projectKeyOf(issueKey);
+  const [fingerprintKey, policy] = await Promise.all([store.derivedKey('fingerprint'), projectPolicy(projectKey)]);
+  const redactOpts = {
+    allowlist: policy.allowlist,
+    customPrefixes: policy.customPrefixes,
+    fingerprintKey,
+    targetFingerprint: target.fingerprint,
+  };
+
+  let redactedCount = 0;
+  if (target.location.kind === 'jira-summary') {
+    const res = redactTextByFingerprint(issue.fields.summary ?? '', redactOpts);
+    redactedCount = res.redactedCount;
+    if (redactedCount > 0) {
+      await guarded(
+        () => atl.updateIssueSummary('user', issueKey, res.text),
+        `You do not have Jira permission to edit ${issueKey}`,
+      );
+    }
+  } else if (target.location.kind === 'jira-description') {
+    const res = redactAdfDocument(issue.fields.description, redactOpts);
+    redactedCount = res.redactedCount;
+    if (redactedCount > 0) {
+      await guarded(
+        () => atl.updateIssueDescription('user', issueKey, res.document),
+        `You do not have Jira permission to edit ${issueKey}`,
+      );
+    }
+  } else if (target.location.kind === 'jira-comment') {
+    const commentId = target.location.ref;
+    if (!/^\d{1,20}$/.test(commentId)) throw new ShipGateError('INVALID_INPUT', 'Invalid Jira comment reference');
+    const comment = await guarded(
+      () => atl.getIssueComment('user', issueKey, commentId),
+      `Comment ${commentId} on ${issueKey} was not found or you cannot edit it`,
+    );
+    const res = redactAdfDocument(comment.body, redactOpts);
+    redactedCount = res.redactedCount;
+    if (redactedCount > 0) {
+      await guarded(
+        () => atl.updateIssueComment('user', issueKey, commentId, res.document),
+        `You do not have Jira permission to edit comment ${commentId} on ${issueKey}`,
+      );
+    }
+  }
+
+  if (redactedCount === 0) {
+    await scanIssue(issueKey, caller, now).catch(() => undefined);
+    throw new ShipGateError(
+      'CONFLICT',
+      'This secret is no longer present in the Jira text. Rotate the credential at its issuer and click Mark rotated.',
+    );
+  }
+
+  const rescanned = await scanIssue(issueKey, caller, now);
+  await store.recordAudit(projectKey, {
+    at: now,
+    type: 'SECRET_REDACTED_IN_JIRA',
+    actor: caller.accountId,
+    issueKey,
+    detail: {
+      findingId: target.id,
+      ruleId: target.ruleId,
+      locationKind: target.location.kind,
+      occurrences: redactedCount,
+      via: caller.via,
+    },
+  });
+  await syncIssuePropertyFromScan(rescanned, now);
+  return {
+    redacted: true,
+    issueKey,
+    findingId: target.id,
+    locationKind: target.location.kind,
+    occurrences: redactedCount,
+    stillRequiresRotation: true,
   };
 }
 
@@ -1337,6 +1470,7 @@ export async function saveProjectPolicy(projectKeyInput: unknown, input: unknown
       requireSeparateApprover: validated.value.requireSeparateApprover,
       blockOnMediumSecrets: validated.value.blockOnMediumSecrets,
       allowlist: validated.value.allowlist.join(','),
+      customPrefixes: validated.value.customPrefixes.join(','),
     },
   });
   return { policy: validated.value, changed: true, changes };
@@ -1437,17 +1571,21 @@ export async function validateWorkflowTransition(
       if (scan.newFindings.length > 0) await flagIssue(scan, 'app', now);
       const remoteLinks = await atl.getRemoteLinks(caller.principal, scan.record.issueKey).catch(() => []);
       const linked = parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS);
+      const linkedDocs: LinkedDoc[] = [];
       const pageFindings: StoredFinding[] = [];
       await Promise.all(
         linked.map(async (doc) => {
-          const pageScan = await scanPage(doc.pageId, caller, now, policy.allowlist).catch(() => null);
+          const pageScan = await scanPage(doc.pageId, caller, now, policy.allowlist, policy.customPrefixes).catch(() => null);
           if (pageScan) {
             if (pageScan.newFindings.length > 0) await flagPageFindings(doc.pageId, pageScan.newFindings, 'app', now);
+            linkedDocs.push(applyConfluencePageMetadata(doc, pageScan.page));
             pageFindings.push(...pageScan.record.findings);
+          } else {
+            linkedDocs.push(doc);
           }
         }),
       );
-      await syncIssuePropertyFromScan(scan, now);
+      await syncIssuePropertyFromScan(scan, now, { linkedDocs, pageFindings });
       const blockingSevs = toShipPolicy(policy).blockingSeverities;
       const allFindings = [...scan.record.findings, ...pageFindings];
       const blocking = openFindings(allFindings).filter((f) => blockingSevs.includes(f.severity));
@@ -1477,12 +1615,12 @@ export async function validateWorkflowTransition(
   }
 }
 
-/** Pure in-memory pre-paste sanitizer: stores nothing, logs nothing. Respects the project's literal allowlist when a project key is supplied. */
+/** Pure in-memory pre-paste sanitizer: stores nothing, logs nothing. Respects the project's literal allowlist & custom prefixes when a project key is supplied. */
 export async function sanitizeDraft(textInput: unknown, caller: Caller, projectKeyInput?: string): Promise<SanitizeResult> {
   requireUser(caller);
   if (typeof textInput !== 'string') throw new ShipGateError('INVALID_INPUT', 'Text to sanitize is required');
-  const allowlist = projectKeyInput && PROJECT_KEY.test(projectKeyInput) ? (await projectPolicy(projectKeyInput)).allowlist : undefined;
-  return sanitizeDraftText(textInput, { allowlist });
+  const policy = projectKeyInput && PROJECT_KEY.test(projectKeyInput) ? await projectPolicy(projectKeyInput) : undefined;
+  return sanitizeDraftText(textInput, { allowlist: policy?.allowlist, customPrefixes: policy?.customPrefixes });
 }
 
 export interface PolicySimulationResult {
@@ -1490,14 +1628,16 @@ export interface PolicySimulationResult {
   blockingCount: number;
   totalFindings: number;
   ignoredByAllowlist: number;
+  rejectedAllowlistEntries: string[];
+  rejectedCustomPrefixes: string[];
   sanitizedText: string;
   findings: SanitizeResult['findings'];
 }
 
 /**
  * Pure in-memory dry-run simulator for unsaved project policy settings.
- * Lets security leads verify `Safe literal allowlist` and `Block on Medium`
- * toggles against a sample snippet before clicking Save. Stores nothing.
+ * Lets security leads verify `Safe literal allowlist`, `Custom token prefixes`,
+ * and `Block on Medium` toggles against a sample snippet before clicking Save. Stores nothing.
  */
 export async function simulatePolicyDraft(input: unknown, caller: Caller): Promise<PolicySimulationResult> {
   requireUser(caller);
@@ -1507,13 +1647,35 @@ export async function simulatePolicyDraft(input: unknown, caller: Caller): Promi
   }
   const blockOnMedium = Boolean(body.blockOnMediumSecrets);
   const rawAllowlist = Array.isArray(body.allowlist) ? body.allowlist.filter((x): x is string => typeof x === 'string') : [];
-  const allowlist = rawAllowlist
-    .map((e) => e.trim())
-    .filter((e) => e.length >= 4 && e.length <= 48)
-    .slice(0, 10);
+  const rejectedAllowlistEntries: string[] = [];
+  const allowlist: string[] = [];
+  for (const raw of rawAllowlist) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (trimmed.length < 4 || trimmed.length > 48 || isUnsafeAllowlistEntry(trimmed)) {
+      rejectedAllowlistEntries.push(trimmed);
+      continue;
+    }
+    allowlist.push(trimmed);
+    if (allowlist.length >= 10) break;
+  }
 
-  const baseline = sanitizeDraftText(body.text);
-  const withAllowlist = sanitizeDraftText(body.text, { allowlist });
+  const rawCustomPrefixes = Array.isArray(body.customPrefixes) ? body.customPrefixes.filter((x): x is string => typeof x === 'string') : [];
+  const rejectedCustomPrefixes: string[] = [];
+  const customPrefixes: string[] = [];
+  for (const raw of rawCustomPrefixes) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (!isValidCustomPrefix(trimmed)) {
+      rejectedCustomPrefixes.push(trimmed);
+      continue;
+    }
+    customPrefixes.push(trimmed);
+    if (customPrefixes.length >= 10) break;
+  }
+
+  const baseline = sanitizeDraftText(body.text, { customPrefixes });
+  const withAllowlist = sanitizeDraftText(body.text, { allowlist, customPrefixes });
   const blockingSeverities = blockOnMedium ? new Set(['CRITICAL', 'HIGH', 'MEDIUM']) : new Set(['CRITICAL', 'HIGH']);
   const blockingCount = withAllowlist.findings.filter((f) => blockingSeverities.has(f.severity)).length;
   return {
@@ -1521,6 +1683,8 @@ export async function simulatePolicyDraft(input: unknown, caller: Caller): Promi
     blockingCount,
     totalFindings: withAllowlist.findingsCount,
     ignoredByAllowlist: Math.max(0, baseline.findingsCount - withAllowlist.findingsCount),
+    rejectedAllowlistEntries,
+    rejectedCustomPrefixes,
     sanitizedText: withAllowlist.sanitizedText,
     findings: withAllowlist.findings,
   };
@@ -1608,6 +1772,9 @@ export async function evaluateReleaseVersion(
   requireUser(caller);
   const rawProject = typeof input.projectKey === 'string' ? input.projectKey.trim().toUpperCase() : '';
   const projectKey = requireProjectKey(rawProject);
+  if (!(await atl.currentUserCanBrowseProject(projectKey).catch(() => false))) {
+    throw new ShipGateError('NOT_FOUND', `Project ${projectKey} was not found or you cannot see it`);
+  }
   const versions = await atl.listProjectVersions('user', projectKey).catch(() => []);
 
   let versionName = typeof input.versionName === 'string' ? input.versionName.trim() : '';
@@ -1843,21 +2010,32 @@ async function syncIssueProperty(
 }
 
 /** Entity-property sync for background triggers, batch scans, and mutations — includes linked Confluence docs so JQL stays consistent with the panel. */
-async function syncIssuePropertyFromScan(scan: IssueScan, now: number): Promise<void> {
-  const remoteLinks = await atl.getRemoteLinks('app', scan.record.issueKey).catch(() => []);
-  const linked = parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS);
-  const linkedDocs: LinkedDoc[] = [];
-  const pageFindings: StoredFinding[] = [];
-  await Promise.all(
-    linked.map(async (doc) => {
-      const [page, storedPage] = await Promise.all([
-        atl.getConfluencePage('app', doc.pageId).catch(() => null),
-        store.getPageScan(doc.pageId).catch(() => undefined),
-      ]);
-      linkedDocs.push(page ? applyConfluencePageMetadata(doc, page) : doc);
-      if (storedPage) pageFindings.push(...storedPage.findings);
-    }),
-  );
+async function syncIssuePropertyFromScan(
+  scan: IssueScan,
+  now: number,
+  preloaded?: { linkedDocs: LinkedDoc[]; pageFindings: StoredFinding[] },
+): Promise<void> {
+  let linkedDocs: LinkedDoc[];
+  let pageFindings: StoredFinding[];
+  if (preloaded) {
+    linkedDocs = preloaded.linkedDocs;
+    pageFindings = preloaded.pageFindings;
+  } else {
+    const remoteLinks = await atl.getRemoteLinks('app', scan.record.issueKey).catch(() => []);
+    const linked = parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS);
+    linkedDocs = [];
+    pageFindings = [];
+    await Promise.all(
+      linked.map(async (doc) => {
+        const [page, storedPage] = await Promise.all([
+          atl.getConfluencePage('app', doc.pageId).catch(() => null),
+          store.getPageScan(doc.pageId).catch(() => undefined),
+        ]);
+        linkedDocs.push(page ? applyConfluencePageMetadata(doc, page) : doc);
+        if (storedPage) pageFindings.push(...storedPage.findings);
+      }),
+    );
+  }
 
   const allFindings = [...scan.record.findings, ...pageFindings];
   const open = openFindings(allFindings);

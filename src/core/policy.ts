@@ -12,6 +12,60 @@ export const DEFAULT_USES_OPTIONS = [1, 3, 5] as const;
 export const MAX_ALLOWLIST_ENTRIES = 10;
 export const MIN_ALLOWLIST_LENGTH = 4;
 export const MAX_ALLOWLIST_LENGTH = 48;
+export const MAX_CUSTOM_PREFIXES = 10;
+export const MIN_CUSTOM_PREFIX_LENGTH = 4;
+export const MAX_CUSTOM_PREFIX_LENGTH = 24;
+
+const CUSTOM_PREFIX_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{2,22}[_-]$/;
+const GENERIC_CUSTOM_PREFIXES = new Set([
+  'api_',
+  'api-',
+  'key_',
+  'key-',
+  'sec_',
+  'sec-',
+  'tok_',
+  'tok-',
+  'pwd_',
+  'pwd-',
+  'pass_',
+  'pass-',
+  'auth_',
+  'auth-',
+  'test_',
+  'test-',
+  'demo_',
+  'demo-',
+  'http_',
+  'https_',
+  'user_',
+  'user-',
+  'name_',
+  'data_',
+  'data-',
+  'item_',
+  'task_',
+  'proj_',
+  'jira_',
+]);
+
+export function customPrefixError(entry: string): string | null {
+  const trimmed = entry.trim();
+  if (trimmed.length < MIN_CUSTOM_PREFIX_LENGTH || trimmed.length > MAX_CUSTOM_PREFIX_LENGTH) {
+    return `custom token prefixes must be ${MIN_CUSTOM_PREFIX_LENGTH} to ${MAX_CUSTOM_PREFIX_LENGTH} characters long`;
+  }
+  if (!CUSTOM_PREFIX_PATTERN.test(trimmed)) {
+    return `"${trimmed}" must start with a letter, use only letters/digits/_/-, and end with "_" or "-" (e.g. acme_sk_)`;
+  }
+  if (GENERIC_CUSTOM_PREFIXES.has(trimmed.toLowerCase())) {
+    return `"${trimmed}" is too generic; include a company or service prefix (e.g. acme_sk_)`;
+  }
+  return null;
+}
+
+export function isValidCustomPrefix(entry: string): boolean {
+  return customPrefixError(entry) === null;
+}
 
 /** Generic tokens or real provider prefixes that would silently disable detectors if allowlisted. */
 const UNSAFE_ALLOWLIST_ENTRIES = new Set([
@@ -95,6 +149,8 @@ export interface ProjectPolicy {
   blockOnMediumSecrets: boolean;
   /** Safe literal (non-regex) prefixes or internal mock hosts ignored by this project's secret scanner. */
   allowlist: readonly string[];
+  /** Organization-specific literal token prefixes (e.g. `acme_sk_`, `corp_live_`) detected with linear zero-ReDoS scanning. */
+  customPrefixes: readonly string[];
 }
 
 /** What is stored at `policy:<PROJECT>`. `updatedBy` is an account ID, so the personal data sweep covers it. */
@@ -113,6 +169,7 @@ export const DEFAULT_PROJECT_POLICY: Readonly<ProjectPolicy> = Object.freeze({
   requireSeparateApprover: false,
   blockOnMediumSecrets: false,
   allowlist: Object.freeze([]),
+  customPrefixes: Object.freeze([]),
 });
 
 const oneOf = <T extends number>(options: readonly T[], value: unknown): value is T =>
@@ -142,6 +199,23 @@ function sanitizeAllowlist(input: unknown): string[] {
     seen.add(key);
     out.push(trimmed);
     if (out.length >= MAX_ALLOWLIST_ENTRIES) break;
+  }
+  return out;
+}
+
+function sanitizeCustomPrefixes(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!isValidCustomPrefix(trimmed)) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= MAX_CUSTOM_PREFIXES) break;
   }
   return out;
 }
@@ -195,6 +269,35 @@ export function validateProjectPolicy(input: unknown): { ok: true; value: Projec
       }
     }
   }
+  let customPrefixes: string[] = [];
+  if (source.customPrefixes !== undefined) {
+    if (!Array.isArray(source.customPrefixes)) {
+      errors.push('customPrefixes must be a list of literal prefixes');
+    } else {
+      const seen = new Set<string>();
+      for (const raw of source.customPrefixes) {
+        if (typeof raw !== 'string') {
+          errors.push('custom token prefixes must be strings');
+          break;
+        }
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const problem = customPrefixError(trimmed);
+        if (problem) {
+          errors.push(problem);
+          break;
+        }
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          customPrefixes.push(trimmed);
+        }
+      }
+      if (customPrefixes.length > MAX_CUSTOM_PREFIXES) {
+        errors.push(`customPrefixes can hold at most ${MAX_CUSTOM_PREFIXES} entries`);
+      }
+    }
+  }
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
@@ -209,6 +312,7 @@ export function validateProjectPolicy(input: unknown): { ok: true; value: Projec
       blockOnMediumSecrets:
         typeof source.blockOnMediumSecrets === 'boolean' ? source.blockOnMediumSecrets : DEFAULT_PROJECT_POLICY.blockOnMediumSecrets,
       allowlist,
+      customPrefixes,
     },
   };
 }
@@ -227,6 +331,7 @@ export function normalizeProjectPolicy(stored: unknown): ProjectPolicy {
     blockOnMediumSecrets:
       typeof source.blockOnMediumSecrets === 'boolean' ? source.blockOnMediumSecrets : DEFAULT_PROJECT_POLICY.blockOnMediumSecrets,
     allowlist: sanitizeAllowlist(source.allowlist),
+    customPrefixes: sanitizeCustomPrefixes(source.customPrefixes),
   };
 }
 
@@ -250,6 +355,9 @@ export function policyChanges(before: ProjectPolicy, after: ProjectPolicy): stri
   );
   if (allowlistKey(before.allowlist) !== allowlistKey(after.allowlist)) {
     out.push(`allowlist ${before.allowlist.length} → ${after.allowlist.length} entries`);
+  }
+  if (allowlistKey(before.customPrefixes) !== allowlistKey(after.customPrefixes)) {
+    out.push(`customPrefixes ${before.customPrefixes.length} → ${after.customPrefixes.length} entries`);
   }
   return out;
 }

@@ -92,6 +92,9 @@ define('dismissFinding', (payload, context) =>
 define('postSanitizedComment', (payload, context) =>
   shipgate.postSanitizedComment({ issueKey: issueKeyOf(context), text: payload.text }, caller(context)),
 );
+define('redactInJira', (payload, context) =>
+  shipgate.redactSecretInJira({ issueKey: issueKeyOf(context), findingId: payload.findingId }, caller(context)),
+);
 define('verifyReceipt', (payload, context) =>
   shipgate.inspectGate({ issueKey: issueKeyOf(context), gateId: payload.gateId, receipt: payload.receipt }, caller(context)),
 );

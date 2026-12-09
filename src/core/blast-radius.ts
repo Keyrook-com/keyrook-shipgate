@@ -61,7 +61,9 @@ export function computeFindingBlastRadius(
   const seenIssues = new Set<string>();
   for (const scan of issueScans) {
     if (scan.issueKey === selfIssueKey || seenIssues.has(scan.issueKey)) continue;
-    const match = scan.findings.find((f) => f.fingerprint === target.fingerprint);
+    const match =
+      scan.findings.find((f) => f.fingerprint === target.fingerprint && f.status === 'OPEN') ??
+      scan.findings.find((f) => f.fingerprint === target.fingerprint);
     if (!match) continue;
     seenIssues.add(scan.issueKey);
     otherIssues.push({
@@ -76,7 +78,9 @@ export function computeFindingBlastRadius(
   const seenPages = new Set<string>();
   for (const scan of pageScans) {
     if (scan.pageId === selfPageId || seenPages.has(scan.pageId)) continue;
-    const match = scan.findings.find((f) => f.fingerprint === target.fingerprint);
+    const match =
+      scan.findings.find((f) => f.fingerprint === target.fingerprint && f.status === 'OPEN') ??
+      scan.findings.find((f) => f.fingerprint === target.fingerprint);
     if (!match) continue;
     seenPages.add(scan.pageId);
     otherPages.push({

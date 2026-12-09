@@ -119,6 +119,7 @@ function ScoreSummary({ state }: { state: PanelState }) {
 function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => void }) {
   const { busy, run } = useMutation();
   const [dismissing, setDismissing] = useState<Finding | null>(null);
+  const [redacting, setRedacting] = useState<Finding | null>(null);
   const [confirmRotateAll, setConfirmRotateAll] = useState(false);
   const openCount = state.findings.filter((f) => f.status === 'OPEN').length;
   const docTitle = (pageId: string) => state.docs.find((d) => d.pageId === pageId)?.title ?? `page ${pageId}`;
@@ -195,7 +196,25 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
     }
   };
 
+  const redactInJira = async () => {
+    if (!redacting) return;
+    const res = await run('redact-jira', () =>
+      call<{ redacted: boolean; occurrences: number }>('redactInJira', { findingId: redacting.id }),
+    );
+    if (res) {
+      setRedacting(null);
+      flag(
+        'success',
+        'Redacted in Jira',
+        `Replaced ${res.occurrences} occurrence${res.occurrences === 1 ? '' : 's'} with a safe placeholder so Rovo and teammates can no longer read it. Rotate the key at its issuer, then click Mark rotated.`,
+      );
+      onChanged();
+    }
+  };
+
   const canDismiss = (f: Finding) => f.status === 'OPEN' && (f.severity === 'MEDIUM' || state.canApprove);
+  const canRedactInJira = (f: Finding) =>
+    f.status === 'OPEN' && f.presentInText && f.location.kind !== 'confluence-page' && f.location.kind !== 'text';
 
   const rows = state.findings.map((f) => {
     const radius = state.blastRadius?.[f.id];
@@ -249,6 +268,18 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
                       onClick={() => void rotateEverywhere(f)}
                     >
                       {busy === `rotate-blast:${f.id}` ? 'Saving…' : `Rotate all (${radius.openLocations})`}
+                    </Button>
+                  </Tooltip>
+                ) : null}
+                {canRedactInJira(f) ? (
+                  <Tooltip content="Replace this exposed secret in Jira text with [REDACTED] while preserving formatting (requires your Jira edit permission)">
+                    <Button
+                      appearance="subtle"
+                      spacing="compact"
+                      isDisabled={busy !== null}
+                      onClick={() => setRedacting(f)}
+                    >
+                      {busy === 'redact-jira' && redacting?.id === f.id ? 'Redacting…' : 'Redact in Jira'}
                     </Button>
                   </Tooltip>
                 ) : null}
@@ -330,6 +361,35 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
                 </Button>
                 <Button appearance="warning" isDisabled={busy !== null} onClick={() => void rotateAll()}>
                   {busy === 'rotate-all' ? 'Saving…' : `Mark all ${openCount} rotated`}
+                </Button>
+              </ButtonGroup>
+            </ModalFooter>
+          </Modal>
+        ) : null}
+        {redacting ? (
+          <Modal onClose={() => setRedacting(null)} width="small">
+            <ModalHeader>
+              <ModalTitle appearance="warning">{`Redact ${redacting.ruleName} in Jira?`}</ModalTitle>
+            </ModalHeader>
+            <ModalBody>
+              <Stack space="space.100">
+                <Text>
+                  {`ShipGate will replace the exposed ${redacting.maskedPreview} inside ${locationLabel(redacting.location.kind)} on ${state.issue.key} with [REDACTED:${redacting.ruleId.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}] while preserving all Jira formatting, tables, and code blocks.`}
+                </Text>
+                <Text size="small" color="color.text.subtle">
+                  This runs with your own Jira edit permission and is recorded in the SHA-256 audit chain so Rovo and coworkers can no longer
+                  read the raw secret. Removing text does not revoke the key: the finding stays open until you rotate it at its issuer and
+                  click Mark rotated.
+                </Text>
+              </Stack>
+            </ModalBody>
+            <ModalFooter>
+              <ButtonGroup label="Confirm Jira redaction">
+                <Button appearance="subtle" onClick={() => setRedacting(null)}>
+                  Cancel
+                </Button>
+                <Button appearance="warning" isDisabled={busy !== null} onClick={() => void redactInJira()}>
+                  {busy === 'redact-jira' ? 'Redacting…' : 'Redact in Jira'}
                 </Button>
               </ButtonGroup>
             </ModalFooter>

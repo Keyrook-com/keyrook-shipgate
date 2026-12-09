@@ -101,6 +101,7 @@ const AUDIT_LABEL: Record<AuditEvent['type'], string> = {
   SECRET_DETECTED: 'Secret detected',
   SECRET_ROTATED: 'Secret marked rotated',
   SECRET_DISMISSED: 'Secret dismissed (false positive)',
+  SECRET_REDACTED_IN_JIRA: 'Secret redacted in Jira',
   SANITIZED_COMMENT_POSTED: 'Sanitized comment posted',
   GATE_REQUESTED: 'Gate requested',
   GATE_APPROVED: 'Gate approved',
@@ -124,7 +125,13 @@ const AUDIT_FILTER_OPTIONS: ReadonlyArray<{ label: string; value: AuditCategory 
 function matchesAuditCategory(type: AuditEvent['type'], category: AuditCategory): boolean {
   if (category === 'all') return true;
   if (category === 'secrets') {
-    return type === 'SECRET_DETECTED' || type === 'SECRET_ROTATED' || type === 'SECRET_DISMISSED' || type === 'SANITIZED_COMMENT_POSTED';
+    return (
+      type === 'SECRET_DETECTED' ||
+      type === 'SECRET_ROTATED' ||
+      type === 'SECRET_DISMISSED' ||
+      type === 'SECRET_REDACTED_IN_JIRA' ||
+      type === 'SANITIZED_COMMENT_POSTED'
+    );
   }
   if (category === 'gates') return type.startsWith('GATE_');
   return type === 'POLICY_UPDATED' || type === 'ACCOUNT_DATA_ERASED' || type === 'SCAN_COMPLETED';
@@ -163,6 +170,10 @@ function auditDetail(event: AuditEvent): string {
     case 'GATE_DENIED':
     case 'SECRET_DISMISSED':
       return typeof d.reason === 'string' ? d.reason : '';
+    case 'SECRET_REDACTED_IN_JIRA':
+      return typeof d.occurrences === 'number'
+        ? `${d.occurrences} occurrence${d.occurrences === 1 ? '' : 's'} redacted in ${typeof d.locationKind === 'string' ? d.locationKind : 'Jira'}`
+        : '';
     case 'SANITIZED_COMMENT_POSTED':
       return typeof d.occurrencesScrubbed === 'number'
         ? `${d.occurrencesScrubbed} secret${d.occurrencesScrubbed === 1 ? '' : 's'} scrubbed before posting`
@@ -209,9 +220,11 @@ function parseAllowlistText(raw: string): string[] {
 
 function PolicySimulator({
   getAllowlist,
+  getCustomPrefixes,
   blockOnMediumSecrets,
 }: {
   getAllowlist: () => string[];
+  getCustomPrefixes: () => string[];
   blockOnMediumSecrets: boolean;
 }) {
   const { busy, run } = useMutation();
@@ -225,6 +238,7 @@ function PolicySimulator({
       call<PolicySimulationResult>('testPolicyDraft', {
         text,
         allowlist: getAllowlist(),
+        customPrefixes: getCustomPrefixes(),
         blockOnMediumSecrets,
       }),
     );
@@ -237,7 +251,7 @@ function PolicySimulator({
         <Stack space="space.050">
           <Heading size="small">Test draft policy (in-memory dry run)</Heading>
           <Text size="small" color="color.text.subtle">
-            Paste a sample snippet to see whether your unsaved allowlist and Medium-severity toggle would block or allow it. Nothing is saved.
+            Paste a sample snippet to see whether your unsaved allowlist, custom enterprise token prefixes, and Medium-severity toggle would block or allow it. Nothing is saved.
           </Text>
         </Stack>
         <TextArea
@@ -245,7 +259,7 @@ function PolicySimulator({
           isMonospaced
           minimumRows={3}
           spellCheck={false}
-          placeholder="Paste a synthetic token, internal mock URI, or Kubernetes Secret YAML snippet…"
+          placeholder="Paste a synthetic token, custom internal prefix (e.g. acme_sk_...), internal mock URI, or Kubernetes Secret YAML snippet…"
           onChange={(e) => {
             sampleRef.current = inputValue(e);
           }}
@@ -263,6 +277,22 @@ function PolicySimulator({
             <Lozenge appearance="inprogress">{`${result.ignoredByAllowlist} suppressed by allowlist`}</Lozenge>
           ) : null}
         </Inline>
+        {result && (result.rejectedAllowlistEntries.length > 0 || result.rejectedCustomPrefixes.length > 0) ? (
+          <SectionMessage appearance="warning" title="Draft policy entries rejected by safety rules">
+            <Stack space="space.050">
+              {result.rejectedAllowlistEntries.length > 0 ? (
+                <Text size="small">
+                  {`Unsafe or invalid allowlist entries ignored: ${result.rejectedAllowlistEntries.join(', ')} (real credential prefixes like ghp_ or AKIA cannot be allowlisted).`}
+                </Text>
+              ) : null}
+              {result.rejectedCustomPrefixes.length > 0 ? (
+                <Text size="small">
+                  {`Invalid custom prefixes ignored: ${result.rejectedCustomPrefixes.join(', ')} (must be 4-24 chars ending with "_" or "-", e.g. acme_sk_).`}
+                </Text>
+              ) : null}
+            </Stack>
+          </SectionMessage>
+        ) : null}
         {result && result.totalFindings > 0 ? (
           <Stack space="space.075">
             <Text size="small" color="color.text.subtle">
@@ -274,7 +304,7 @@ function PolicySimulator({
           <Text size="small" color="color.text.subtle">
             {result.ignoredByAllowlist > 0
               ? `All ${result.ignoredByAllowlist} match${result.ignoredByAllowlist === 1 ? '' : 'es'} matched your Safe literal allowlist and would be ignored.`
-              : `No secrets matched across all ${DETECTOR_COUNT} built-in detectors.`}
+              : `No secrets matched across all ${DETECTOR_COUNT} built-in detectors or custom prefixes.`}
           </Text>
         ) : null}
       </Stack>
@@ -293,15 +323,19 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
     requireSeparateApprover: data.policy.requireSeparateApprover,
     blockOnMediumSecrets: data.policy.blockOnMediumSecrets,
     allowlist: [...data.policy.allowlist],
+    customPrefixes: [...data.policy.customPrefixes],
   });
   const [allowlistEdited, setAllowlistEdited] = useState(false);
+  const [customPrefixesEdited, setCustomPrefixesEdited] = useState(false);
   const allowlistRef = useRef(data.policy.allowlist.join(', '));
+  const customPrefixesRef = useRef(data.policy.customPrefixes.join(', '));
   const scoreOptions = numberOptions(data.policyOptions.minShipScore);
   const ttlOptions = numberOptions(data.policyOptions.defaultTtlMinutes, ' minutes');
   const usesOptions = numberOptions(data.policyOptions.defaultMaxUses);
   const readOnly = !data.canApprove;
   const changed =
     allowlistEdited ||
+    customPrefixesEdited ||
     draft.minShipScore !== data.policy.minShipScore ||
     draft.requireRunbook !== data.policy.requireRunbook ||
     draft.defaultTtlMinutes !== data.policy.defaultTtlMinutes ||
@@ -312,9 +346,15 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
 
   const save = async () => {
     const allowlist = parseAllowlistText(allowlistRef.current);
-    const result = await run('save-policy', () => call<{ changed: boolean }>('saveProjectPolicy', { policy: { ...draft, allowlist } }), 'Policy saved');
+    const customPrefixes = parseAllowlistText(customPrefixesRef.current);
+    const result = await run(
+      'save-policy',
+      () => call<{ changed: boolean }>('saveProjectPolicy', { policy: { ...draft, allowlist, customPrefixes } }),
+      'Policy saved',
+    );
     if (result) {
       setAllowlistEdited(false);
+      setCustomPrefixesEdited(false);
       onSaved();
     }
   };
@@ -428,6 +468,24 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
           }}
         />
       </PolicyField>
+      <PolicyField
+        id="policy-custom-prefixes"
+        label="Custom enterprise token prefixes (optional, non-regex)"
+        help="Detect organization-specific secrets alongside the 54 built-in rules (4–24 chars ending with '_' or '-', max 10 entries, e.g. acme_sk_, corp_live_). Linear zero-ReDoS prefix scan applied across Jira, Confluence, Pre-paste Sanitizer, and In-place Redaction."
+      >
+        <TextArea
+          id="policy-custom-prefixes"
+          isDisabled={readOnly}
+          isMonospaced
+          minimumRows={2}
+          defaultValue={data.policy.customPrefixes.join(', ')}
+          placeholder="acme_sk_, corp_live_, internal_pat_"
+          onChange={(e) => {
+            customPrefixesRef.current = inputValue(e);
+            if (!customPrefixesEdited) setCustomPrefixesEdited(true);
+          }}
+        />
+      </PolicyField>
       <Inline space="space.150" alignBlock="center" shouldWrap>
         {readOnly ? null : (
           <Button appearance="primary" isDisabled={busy !== null || !changed} onClick={() => void save()}>
@@ -447,6 +505,7 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
       </Inline>
       <PolicySimulator
         getAllowlist={() => parseAllowlistText(allowlistRef.current)}
+        getCustomPrefixes={() => parseAllowlistText(customPrefixesRef.current)}
         blockOnMediumSecrets={draft.blockOnMediumSecrets}
       />
       <SectionMessage appearance="discovery" title="Native Jira workflow enforcement">

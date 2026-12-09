@@ -5,7 +5,7 @@
 [![Runs on Atlassian](https://img.shields.io/badge/Runs%20on%20Atlassian-Eligible-0052CC?style=flat-square)](PRIVACY.md)
 [![Atlassian Marketplace](https://img.shields.io/badge/Atlassian%20Marketplace-Submitted%20(4.0.0)-0052CC?style=flat-square)](https://ecosystem.atlassian.net/browse/ECOHELP-195276)
 [![MCP & Rovo Tools](https://img.shields.io/badge/Atlassian%20MCP%20%26%20Rovo-10%20Tools-6554C0?style=flat-square)](#connect-a-coding-agent-over-mcp)
-[![Tests](https://img.shields.io/badge/Vitest-290%20Passing-00875A?style=flat-square)](#develop-and-test)
+[![Tests](https://img.shields.io/badge/Vitest-300%20Passing-00875A?style=flat-square)](#develop-and-test)
 [![Zero Raw Secrets](https://img.shields.io/badge/Storage-Zero%20Raw%20Secrets-DE350B?style=flat-square)](#security-model)
 [![License: MIT](https://img.shields.io/badge/License-MIT-172B4D?style=flat-square)](LICENSE)
 
@@ -49,12 +49,12 @@ ShipGate puts a gate where that context lives:
 
 ### Secret firewall and pre-paste sanitizer
 
-- **54 credential detectors (including encoded payloads):** AWS (access keys, secret keys, SigV4 presigned URLs), GitHub (classic, fine-grained, OAuth, App), GitLab, OpenAI, Anthropic, xAI, Groq, Perplexity, Stripe (live, test, and webhook secrets), Slack, Discord, Cloudflare, Atlassian, Bitbucket, Google (API key, OAuth secret, GCP service account JSON), npm, PyPI, SendGrid, Twilio, Hugging Face, Azure (Storage account key, SAS token URLs), DigitalOcean, Shopify, Linear, Supabase, HashiCorp Vault, Grafana Cloud, Postman, Datadog, Vercel, Sentry, Resend, Telegram, base64 Kubernetes Secret YAML `data:` blocks, base64 Docker `config.json` auth entries, URL query-string secrets, HTTP `Authorization: Basic` / `Bearer` headers, `curl -u` credentials, private keys, JWTs, database connection strings with passwords, and secret-looking values assigned to credential variables.
+- **54 built-in credential detectors + Custom Enterprise Token Prefixes (zero ReDoS):** AWS (access keys, secret keys, SigV4 presigned URLs), GitHub (classic, fine-grained, OAuth, App), GitLab, OpenAI, Anthropic, xAI, Groq, Perplexity, Stripe (live, test, and webhook secrets), Slack, Discord, Cloudflare, Atlassian, Bitbucket, Google (API key, OAuth secret, GCP service account JSON), npm, PyPI, SendGrid, Twilio, Hugging Face, Azure (Storage account key, SAS token URLs), DigitalOcean, Shopify, Linear, Supabase, HashiCorp Vault, Grafana Cloud, Postman, Datadog, Vercel, Sentry, Resend, Telegram, base64 Kubernetes Secret YAML `data:` blocks, base64 Docker `config.json` auth entries, URL query-string secrets, HTTP `Authorization: Basic` / `Bearer` headers, `curl -u` credentials, private keys, JWTs, database connection strings with passwords, secret-looking values assigned to credential variables, plus up to 10 organization-specific literal token prefixes configured in **Policy** (such as `acme_sk_` or `corp_live_`, scanned linearly in `O(n)` with zero regex/ReDoS risk).
 - **Automatic scanning & auto-cleanup:** runs on Jira issue create, update, and comment events, plus Confluence page create and update events. Any work item with an open blocking finding gets the label `shipgate-secret-alert`, and ShipGate automatically removes the label once all blocking secrets are rotated or dismissed.
 - **Zero raw secrets at rest & Zero-Knowledge Secret Blast Radius:** stores only **keyed HMAC fingerprints and masked previews** (`ghp_****2O4o`). Because identical credentials leaked across multiple Jira work items or Confluence pages produce the same keyed HMAC fingerprint without storing raw values, ShipGate automatically surfaces the permission-filtered **blast radius** (every accessible sibling ticket and page sharing that credential) and lets engineers click **Rotate all (N)** once they revoke the key at its issuer.
 - **Zero-width obfuscation defense & rotation lifecycle:** strips invisible zero-width/soft-hyphen copy-paste characters (`\u200B`, `\u00AD`, `\uFEFF`) before matching so obfuscated tokens cannot evade detection or redaction. Deleting a value from Jira text does not un-leak it: a finding closes only when marked **rotated** (individually, per work item via **Mark all rotated**, or across its full HMAC blast radius via **Rotate all**) or **dismissed as a false positive** with a mandatory audited reason (high and critical Jira findings require a project admin to dismiss).
 - **Provider-specific remediation:** every finding includes exact rotation instructions (such as AWS IAM `aws iam delete-access-key` or GitHub PAT revocation) in the Jira panel, Confluence byline, and agent `howToFix` field.
-- **Pre-paste sanitizer & inline Sanitize & comment (UI + MCP/Rovo `sanitize-before-post`):** scrub logs, stack traces, or `.env` blocks in memory to `[REDACTED:<RULE>]` in the project page, via `sanitize-before-post` from coding agents, or directly in the work item's **Sanitize & comment** tab, which posts the already-redacted comment as the signed-in user so raw credentials never touch Jira or edit history.
+- **1-click In-place `Redact in Jira` + Pre-paste sanitizer (`Sanitize & comment` / `sanitize-before-post`):** scrub logs, stack traces, or `.env` blocks in memory BEFORE posting to Jira/Confluence, or click **Redact in Jira** on an already-exposed Jira summary, description, or comment to surgically replace the leaked secret with `[REDACTED:<RULE>]` directly inside Jira ADF (preserving tables, code blocks, headings, and non-secret links, using the signed-in user's own Jira edit permission, and logging `SECRET_REDACTED_IN_JIRA` to the SHA-256 audit chain) so Rovo and teammates immediately stop seeing raw credentials while keeping the finding open (`Removed, not rotated`) until rotated at the issuer.
 - **Optional auto-comment alert:** project admins can turn on **Auto-comment alert on new leaks** in the **Policy** tab (off by default) so ShipGate posts one redacted Jira warning comment with rotation steps whenever a new high or critical secret appears, without ever echoing the raw credential.
 
 ![Pre-paste sanitizer scrubbing synthetic credentials in memory](docs/images/prepaste-sanitizer.png)
@@ -238,7 +238,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs the typecheck and the tests (290 tests across 25 test suites).
+`npm run check` runs the typecheck and the tests (300 tests across 26 test suites).
 
 ```bash
 forge lint

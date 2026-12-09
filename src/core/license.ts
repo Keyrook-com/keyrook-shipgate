@@ -15,6 +15,8 @@
 
 export interface ForgeLicense {
   active?: boolean;
+  /** Legacy Forge license field kept as defensive fallback across runtime versions. */
+  isActive?: boolean;
   isEvaluation?: boolean;
 }
 
@@ -24,5 +26,5 @@ export const LICENSE_INACTIVE_MESSAGE =
 export function isLicenseBlocked(context: unknown): boolean {
   if (!context || typeof context !== 'object') return false;
   const lic = (context as { license?: ForgeLicense | null }).license;
-  return Boolean(lic && typeof lic === 'object' && lic.active === false);
+  return Boolean(lic && typeof lic === 'object' && (lic.active === false || lic.isActive === false));
 }

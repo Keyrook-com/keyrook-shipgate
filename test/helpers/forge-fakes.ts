@@ -58,6 +58,7 @@ class FakeSite {
   pages = new Map<string, FakePage>();
   forbiddenPages = new Set<string>();
   forbiddenProjects = new Set<string>();
+  forbiddenEdits = new Set<string>();
   issueTypesByProject = new Map<string, Array<{ id: string; name: string; subtask?: boolean }>>();
   lastCreatedIssueType: unknown = undefined;
   projects: Array<{ key: string; name: string }> = [{ key: 'SHIP', name: 'ShipGate Test' }];
@@ -74,6 +75,7 @@ class FakeSite {
     this.pages.clear();
     this.forbiddenPages.clear();
     this.forbiddenProjects.clear();
+    this.forbiddenEdits.clear();
     this.issueTypesByProject.clear();
     this.lastCreatedIssueType = undefined;
     this.projects = [{ key: 'SHIP', name: 'ShipGate Test' }];
@@ -166,6 +168,10 @@ class FakeSite {
     if (resource === 'project' && key === 'search' && method === 'GET') {
       return response(200, { values: this.projects });
     }
+    if (resource === 'project' && key && sub === 'versions' && method === 'GET') {
+      if (principal === 'user' && this.forbiddenProjects.has(key)) return response(403);
+      return response(200, []);
+    }
     if (resource === 'search' && key === 'jql') {
       const project = /project = "([^"]+)"/.exec(url.searchParams.get('jql') ?? '')?.[1];
       const issues = [...this.issues.values()].filter((i) => i.key.startsWith(`${project}-`)).map((i) => ({ key: i.key }));
@@ -188,12 +194,30 @@ class FakeSite {
     if (!issue) return response(404);
     if (!sub && method === 'GET') return response(200, this.issueJson(issue));
     if (!sub && method === 'PUT') {
+      if (principal === 'user' && this.forbiddenEdits.has(issue.key)) return response(403);
       const body = JSON.parse(init?.body ?? '{}');
       for (const op of body.update?.labels ?? []) {
         if (op.add && !issue.labels.includes(op.add)) issue.labels.push(op.add);
         if (op.remove) issue.labels = issue.labels.filter((l) => l !== op.remove);
       }
+      if (body.fields && typeof body.fields === 'object') {
+        if (typeof body.fields.summary === 'string') issue.summary = body.fields.summary;
+        if (body.fields.description !== undefined) issue.description = body.fields.description;
+      }
       return response(204);
+    }
+    if (sub === 'comment' && propKey && method === 'GET') {
+      const found = (this.comments.get(issue.key) ?? []).find((c) => c.id === propKey);
+      return found ? response(200, found) : response(404);
+    }
+    if (sub === 'comment' && propKey && method === 'PUT') {
+      if (principal === 'user' && this.forbiddenEdits.has(issue.key)) return response(403);
+      const list = this.comments.get(issue.key) ?? [];
+      const found = list.find((c) => c.id === propKey);
+      if (!found) return response(404);
+      const body = JSON.parse(init?.body ?? '{}');
+      found.body = body.body;
+      return response(200, found);
     }
     if (sub === 'comment' && method === 'GET') return response(200, { comments: this.comments.get(issue.key) ?? [] });
     if (sub === 'comment' && method === 'POST') {

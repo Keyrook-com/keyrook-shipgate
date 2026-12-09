@@ -10,6 +10,7 @@
  */
 import { DETECTORS, SEVERITY_RANK, type Detector, type MatchGroups, type Severity } from './detectors';
 import { hmacSha256Hex, sha256Hex } from './crypto-utils';
+import { isValidCustomPrefix } from './policy';
 
 export type { Severity } from './detectors';
 
@@ -50,6 +51,8 @@ export interface ScanOptions {
   detectorIds?: readonly string[];
   /** Project-configured safe literal substrings/prefixes (case-insensitive, non-regex) to ignore. */
   allowlist?: readonly string[];
+  /** Organization-specific literal token prefixes (non-regex, e.g. `acme_sk_`) to detect alongside built-in rules. */
+  customPrefixes?: readonly string[];
 }
 
 export interface ScanResult {
@@ -153,6 +156,77 @@ interface Candidate {
   groups: MatchGroups;
   start: number;
   end: number;
+  /** Matched literal prefix for organization-configured custom token detectors. */
+  customPrefix?: string;
+}
+
+const CUSTOM_ENTERPRISE_COMPILED: CompiledDetector = {
+  detector: {
+    id: 'custom-enterprise-token',
+    name: 'Custom Enterprise Token',
+    severity: 'HIGH',
+    priority: 25,
+    pattern: /$^/g,
+    group: 0,
+    revealSuffix: true,
+    remediation: 'Revoke and rotate this organization-specific credential in your internal secret manager, then click Mark rotated.',
+  },
+  regex: /$^/g,
+};
+
+const TOKEN_BODY_CHAR = /[A-Za-z0-9_.\-/+=]/;
+const IDENT_BOUNDARY_CHAR = /[A-Za-z0-9_-]/;
+const MIN_CUSTOM_BODY_LEN = 12;
+const MAX_CUSTOM_BODY_LEN = 128;
+const MIN_CUSTOM_ENTROPY = 2.8;
+
+/**
+ * Linear O(n) zero-ReDoS matcher for project-configured internal token prefixes
+ * (such as `acme_sk_` or `corp_live_`). Never compiles user input into a RegExp.
+ */
+function collectCustomPrefixCandidates(
+  clean: string,
+  toOriginal: number[] | null,
+  customPrefixes: readonly string[] | undefined,
+  allowlist?: readonly string[],
+): Candidate[] {
+  if (!customPrefixes || customPrefixes.length === 0) return [];
+  const validPrefixes = customPrefixes.map((p) => p.trim()).filter((p) => isValidCustomPrefix(p));
+  if (validPrefixes.length === 0) return [];
+
+  const lower = clean.toLowerCase();
+  const out: Candidate[] = [];
+  for (const prefix of validPrefixes) {
+    const needle = prefix.toLowerCase();
+    let pos = 0;
+    while (pos <= lower.length - needle.length) {
+      const idx = lower.indexOf(needle, pos);
+      if (idx === -1) break;
+      pos = idx + needle.length;
+      if (idx > 0 && IDENT_BOUNDARY_CHAR.test(clean[idx - 1]!)) continue;
+      let endIdx = idx + needle.length;
+      const limit = Math.min(clean.length, endIdx + MAX_CUSTOM_BODY_LEN);
+      while (endIdx < limit && TOKEN_BODY_CHAR.test(clean[endIdx]!)) endIdx += 1;
+      const bodyLen = endIdx - (idx + needle.length);
+      if (bodyLen < MIN_CUSTOM_BODY_LEN) continue;
+      const secret = clean.slice(idx, endIdx);
+      const body = clean.slice(idx + needle.length, endIdx);
+      if (isPlaceholder(secret) || isAllowlisted(secret, allowlist)) continue;
+      if (shannonEntropy(body) < MIN_CUSTOM_ENTROPY) continue;
+      const start = toOriginal ? (toOriginal[idx] ?? idx) : idx;
+      const end = toOriginal ? ((toOriginal[endIdx - 1] ?? endIdx - 1) + 1) : endIdx;
+      out.push({
+        compiled: CUSTOM_ENTERPRISE_COMPILED,
+        secret,
+        groups: [secret],
+        start,
+        end,
+        customPrefix: clean.slice(idx, idx + needle.length),
+      });
+      pos = endIdx;
+    }
+  }
+  return out;
 }
 
 const INVISIBLE_CHAR_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD]/;
@@ -192,7 +266,12 @@ function isCandidateAllowlisted(detector: Detector, secret: string, groups: Matc
   return false;
 }
 
-function collectCandidates(text: string, detectorIds?: readonly string[], allowlist?: readonly string[]): Candidate[] {
+function collectCandidates(
+  text: string,
+  detectorIds?: readonly string[],
+  allowlist?: readonly string[],
+  customPrefixes?: readonly string[],
+): Candidate[] {
   const { clean, toOriginal } = stripInvisibleWithMap(text);
   const candidates: Candidate[] = [];
   for (const compiled of COMPILED) {
@@ -212,6 +291,9 @@ function collectCandidates(text: string, detectorIds?: readonly string[], allowl
       const end = toOriginal ? ((toOriginal[span[1] - 1] ?? span[1] - 1) + 1) : span[1];
       candidates.push({ compiled, secret, groups, start, end });
     }
+  }
+  if (!detectorIds || detectorIds.includes(CUSTOM_ENTERPRISE_COMPILED.detector.id)) {
+    candidates.push(...collectCustomPrefixCandidates(clean, toOriginal, customPrefixes, allowlist));
   }
   return candidates;
 }
@@ -240,19 +322,34 @@ export interface DetectedSpan {
   ruleId: string;
   start: number;
   end: number;
+  /** Keyed HMAC or SHA-256 fingerprint matching `scanText` (used for surgical in-place redaction). */
+  fingerprint?: string;
 }
 
-/** Shared non-overlapping span detector used by `sanitizeDraftText` so scanner & sanitizer always match identically. */
+/** Shared non-overlapping span detector used by `sanitizeDraftText` and in-place Jira redaction so scanner & redactor always match identically. */
 export function findSecretSpans(
   text: string,
-  options?: { detectorIds?: readonly string[]; allowlist?: readonly string[]; maxChars?: number },
+  options?: {
+    detectorIds?: readonly string[];
+    allowlist?: readonly string[];
+    customPrefixes?: readonly string[];
+    fingerprintKey?: string;
+    maxChars?: number;
+  },
 ): { spans: DetectedSpan[]; input: string; truncated: boolean } {
   const limit = options?.maxChars ?? MAX_SCAN_CHARS;
   const truncated = text.length > limit;
   const input = truncated ? text.slice(0, limit) : text;
-  const candidates = resolveOverlaps(collectCandidates(input, options?.detectorIds, options?.allowlist));
+  const candidates = resolveOverlaps(
+    collectCandidates(input, options?.detectorIds, options?.allowlist, options?.customPrefixes),
+  );
   return {
-    spans: candidates.map((c) => ({ ruleId: c.compiled.detector.id, start: c.start, end: c.end })),
+    spans: candidates.map((c) => ({
+      ruleId: c.compiled.detector.id,
+      start: c.start,
+      end: c.end,
+      ...(options?.fingerprintKey !== undefined ? { fingerprint: fingerprintSecret(c.secret, options.fingerprintKey) } : {}),
+    })),
     input,
     truncated,
   };
@@ -262,21 +359,27 @@ function detectSpans(
   text: string,
   detectorIds?: readonly string[],
   allowlist?: readonly string[],
+  customPrefixes?: readonly string[],
 ): { candidates: Candidate[]; input: string; truncated: boolean } {
   const truncated = text.length > MAX_SCAN_CHARS;
   const input = truncated ? text.slice(0, MAX_SCAN_CHARS) : text;
-  return { candidates: resolveOverlaps(collectCandidates(input, detectorIds, allowlist)), input, truncated };
+  return {
+    candidates: resolveOverlaps(collectCandidates(input, detectorIds, allowlist, customPrefixes)),
+    input,
+    truncated,
+  };
 }
 
 function displayPreview(candidate: Candidate): string {
   const { detector } = candidate.compiled;
-  const masked = maskSecret(candidate.secret, visiblePrefixOf(detector, candidate.secret), detector.revealSuffix);
+  const prefix = candidate.customPrefix ?? visiblePrefixOf(detector, candidate.secret);
+  const masked = maskSecret(candidate.secret, prefix, detector.revealSuffix);
   return detector.preview ? detector.preview(masked, candidate.groups) : masked;
 }
 
 export function scanText(text: string | null | undefined, options: ScanOptions): ScanResult {
   if (!text) return { findings: [], truncated: false, scannedChars: 0 };
-  const { candidates, input, truncated } = detectSpans(text, options.detectorIds, options.allowlist);
+  const { candidates, input, truncated } = detectSpans(text, options.detectorIds, options.allowlist, options.customPrefixes);
   const algo: SecretFinding['fingerprintAlgo'] = options.fingerprintKey ? 'hmac-sha256' : 'sha256';
   const byId = new Map<string, SecretFinding>();
 
@@ -291,7 +394,8 @@ export function scanText(text: string | null | undefined, options: ScanOptions):
       existing.occurrences += 1;
       continue;
     }
-    const body = candidate.secret.slice(visiblePrefixOf(detector, candidate.secret).length);
+    const prefix = candidate.customPrefix ?? visiblePrefixOf(detector, candidate.secret);
+    const body = candidate.secret.slice(prefix.length);
     byId.set(id, {
       id,
       ruleId: detector.id,

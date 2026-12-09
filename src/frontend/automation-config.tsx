@@ -12,6 +12,7 @@ import ForgeReconciler, {
   Form,
   HelperMessage,
   Label,
+  SectionMessage,
   Stack,
   Text,
   TextArea,
@@ -19,6 +20,7 @@ import ForgeReconciler, {
   useForm,
   useProductContext,
 } from '@forge/react';
+import { LICENSE_INACTIVE_MESSAGE, isLicenseBlocked } from '../core/license';
 import { DETECTOR_COUNT, Loading, inputValue } from './shared';
 
 type FieldError = string | { message?: string } | undefined;
@@ -40,6 +42,7 @@ function errorText(err: FieldError): string | undefined {
 interface AutomationContext {
   moduleKey?: string;
   extension?: AutomationExtension;
+  license?: { active?: boolean; isActive?: boolean };
 }
 
 type ActionKey =
@@ -204,6 +207,13 @@ function AutomationForm({ moduleKey, extension }: { moduleKey: ActionKey; extens
 function AutomationConfig() {
   const context = useProductContext() as AutomationContext | undefined;
   if (!context) return <Loading label="Loading ShipGate action configuration…" />;
+  if (isLicenseBlocked(context)) {
+    return (
+      <SectionMessage appearance="warning" title="Marketplace license inactive">
+        <Text>{LICENSE_INACTIVE_MESSAGE}</Text>
+      </SectionMessage>
+    );
+  }
   const moduleKey = (context.moduleKey ?? 'evaluate-release-readiness') as ActionKey;
   return <AutomationForm moduleKey={moduleKey} extension={context.extension} />;
 }

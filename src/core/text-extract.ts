@@ -4,6 +4,9 @@
  * frequently hide in URLs (webhooks, connection strings, presigned links).
  */
 
+import { placeholderTag } from './sanitizer';
+import { findSecretSpans } from './secret-scanner';
+
 const MAX_DEPTH = 200;
 
 const BLOCK_NODES = new Set([
@@ -62,6 +65,185 @@ export function adfToText(document: unknown): string {
   };
   visit(document, 0);
   return parts.join('').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export interface RedactOptions {
+  allowlist?: readonly string[];
+  customPrefixes?: readonly string[];
+  fingerprintKey?: string;
+  /** When set, only spans whose keyed fingerprint matches this value are redacted. */
+  targetFingerprint?: string;
+}
+
+/**
+ * Surgically replaces detected secret spans in a plain string with
+ * `[REDACTED:<RULE_ID>]`. When `targetFingerprint` is provided, only spans
+ * matching that exact credential fingerprint are replaced.
+ */
+export function redactTextByFingerprint(text: string, options: RedactOptions = {}): { text: string; redactedCount: number } {
+  if (!text) return { text, redactedCount: 0 };
+  const { spans, input } = findSecretSpans(text, {
+    allowlist: options.allowlist,
+    customPrefixes: options.customPrefixes,
+    ...(options.fingerprintKey !== undefined ? { fingerprintKey: options.fingerprintKey } : {}),
+  });
+  const matched = options.targetFingerprint ? spans.filter((s) => s.fingerprint === options.targetFingerprint) : spans;
+  if (matched.length === 0) return { text, redactedCount: 0 };
+
+  let out = '';
+  let cursor = 0;
+  for (const span of matched) {
+    out += input.slice(cursor, span.start);
+    out += placeholderTag(span.ruleId);
+    cursor = span.end;
+  }
+  out += input.slice(cursor) + text.slice(input.length);
+  return { text: out, redactedCount: matched.length };
+}
+
+/**
+ * Handles secrets split across adjacent text nodes inside the same container
+ * (for example, partial bold formatting) while preserving unaffected sibling nodes.
+ */
+function redactSplitTextRun(nodes: unknown[], options: RedactOptions): { content: unknown[]; redactedCount: number } {
+  let redactedCount = 0;
+  const out: unknown[] = [];
+  let i = 0;
+  while (i < nodes.length) {
+    const startIdx = i;
+    const run: Array<Record<string, unknown>> = [];
+    while (i < nodes.length && isNode(nodes[i]) && (nodes[i] as AdfNode).type === 'text' && typeof (nodes[i] as AdfNode).text === 'string') {
+      run.push(nodes[i] as Record<string, unknown>);
+      i += 1;
+    }
+    if (run.length <= 1) {
+      if (run.length === 1) out.push(run[0]);
+      else {
+        out.push(nodes[startIdx]);
+        i += 1;
+      }
+      continue;
+    }
+    const joined = run.map((n) => String(n.text)).join('');
+    const { spans } = findSecretSpans(joined, {
+      allowlist: options.allowlist,
+      customPrefixes: options.customPrefixes,
+      ...(options.fingerprintKey !== undefined ? { fingerprintKey: options.fingerprintKey } : {}),
+    });
+    const matched = options.targetFingerprint ? spans.filter((s) => s.fingerprint === options.targetFingerprint) : spans;
+    if (matched.length === 0) {
+      out.push(...run);
+      continue;
+    }
+    redactedCount += matched.length;
+    const pieces: Array<{ node: Record<string, unknown>; start: number; end: number }> = [];
+    let offset = 0;
+    for (const node of run) {
+      const len = String(node.text).length;
+      pieces.push({ node, start: offset, end: offset + len });
+      offset += len;
+    }
+    for (const piece of pieces) {
+      let nextText = String(piece.node.text);
+      // Apply overlapping spans from right to left so offsets stay valid within this text node.
+      for (let sIdx = matched.length - 1; sIdx >= 0; sIdx -= 1) {
+        const span = matched[sIdx]!;
+        if (span.end <= piece.start || span.start >= piece.end) continue;
+        const localStart = Math.max(0, span.start - piece.start);
+        const localEnd = Math.min(nextText.length, span.end - piece.start);
+        const replacement = span.start >= piece.start ? placeholderTag(span.ruleId) : '';
+        nextText = nextText.slice(0, localStart) + replacement + nextText.slice(localEnd);
+      }
+      if (nextText.length > 0) out.push({ ...piece.node, text: nextText });
+    }
+  }
+  return { content: out, redactedCount };
+}
+
+/**
+ * In-place Jira ADF redactor: clones the ADF document preserving all tables,
+ * headings, code blocks, lists, and non-secret marks while replacing ONLY
+ * matched secret spans (in text nodes, link `href` marks, and smart cards)
+ * with `[REDACTED:<RULE_ID>]`.
+ */
+export function redactAdfDocument(document: unknown, options: RedactOptions = {}): { document: unknown; redactedCount: number } {
+  let redactedCount = 0;
+
+  const visit = (node: unknown, depth: number): unknown => {
+    if (!isNode(node) || depth > MAX_DEPTH) return node;
+    if (Array.isArray(node)) return node.map((child) => visit(child, depth + 1));
+
+    const record = node as Record<string, unknown>;
+    const type = typeof record.type === 'string' ? record.type : '';
+
+    if (type === 'text' && typeof record.text === 'string') {
+      const textRes = redactTextByFingerprint(record.text, options);
+      let nextText = textRes.text;
+      let localCount = textRes.redactedCount;
+      let nextMarks = record.marks as Array<{ type?: unknown; attrs?: Record<string, unknown> }> | undefined;
+      let marksChanged = false;
+      if (Array.isArray(nextMarks)) {
+        const keptMarks: Array<{ type?: unknown; attrs?: Record<string, unknown> }> = [];
+        for (const mark of nextMarks) {
+          const href = mark?.attrs?.href;
+          if (mark?.type === 'link' && typeof href === 'string') {
+            const hrefRes = redactTextByFingerprint(href, options);
+            if (hrefRes.redactedCount > 0) {
+              marksChanged = true;
+              if (localCount === 0) localCount += hrefRes.redactedCount;
+              continue;
+            }
+          }
+          keptMarks.push(mark);
+        }
+        if (marksChanged) nextMarks = keptMarks;
+      }
+      if (localCount > 0 || marksChanged) {
+        redactedCount += localCount;
+        const cloned: Record<string, unknown> = { ...record, text: nextText };
+        if (marksChanged) {
+          if (nextMarks && nextMarks.length > 0) cloned.marks = nextMarks;
+          else delete cloned.marks;
+        }
+        return cloned;
+      }
+      return node;
+    }
+
+    if (type === 'inlineCard' || type === 'blockCard' || type === 'embedCard') {
+      const url = (record.attrs as Record<string, unknown> | undefined)?.url;
+      if (typeof url === 'string') {
+        const urlRes = redactTextByFingerprint(url, options);
+        if (urlRes.redactedCount > 0) {
+          redactedCount += urlRes.redactedCount;
+          if (type === 'inlineCard') return { type: 'text', text: urlRes.text };
+          return { type: 'paragraph', content: [{ type: 'text', text: urlRes.text }] };
+        }
+      }
+      return node;
+    }
+
+    if (Array.isArray(record.content)) {
+      let changed = false;
+      let nextContent = record.content.map((child) => {
+        const updated = visit(child, depth + 1);
+        if (updated !== child) changed = true;
+        return updated;
+      });
+      const splitRes = redactSplitTextRun(nextContent, options);
+      if (splitRes.redactedCount > 0) {
+        redactedCount += splitRes.redactedCount;
+        nextContent = splitRes.content;
+        changed = true;
+      }
+      if (changed) return { ...record, content: nextContent };
+    }
+
+    return node;
+  };
+
+  const nextDoc = visit(document, 0);
+  return { document: nextDoc, redactedCount };
 }
 
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {

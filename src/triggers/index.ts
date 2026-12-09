@@ -45,10 +45,10 @@ export async function onConfluencePageEvent(event: ConfluenceEvent, context?: un
 
 /** Dynamic properties for the Confluence content byline item: shows live secret count or Clean without clicking. */
 export async function onConfluenceBylineProperties(
-  payload?: { content?: { id?: string | number }; extension?: { content?: { id?: string | number } } },
-  context?: { extension?: { content?: { id?: string | number } }; license?: { active?: boolean } },
+  payload?: { content?: { id?: string | number }; extension?: { content?: { id?: string | number } }; license?: { active?: boolean; isActive?: boolean } },
+  context?: { extension?: { content?: { id?: string | number } }; license?: { active?: boolean; isActive?: boolean } },
 ): Promise<{ title: string; tooltip: string }> {
-  if (isLicenseBlocked(context)) {
+  if (isLicenseBlocked(context) || isLicenseBlocked(payload)) {
     return { title: 'ShipGate · License inactive', tooltip: LICENSE_INACTIVE_MESSAGE };
   }
   const pageId = payload?.extension?.content?.id ?? payload?.content?.id ?? context?.extension?.content?.id;

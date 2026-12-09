@@ -31,7 +31,7 @@ export interface SanitizeResult {
   scannedChars: number;
 }
 
-function placeholderTag(ruleId: string): string {
+export function placeholderTag(ruleId: string): string {
   return `[REDACTED:${ruleId.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}]`;
 }
 
@@ -40,7 +40,10 @@ function placeholderTag(ruleId: string): string {
  * replaced with `[REDACTED:<RULE_ID>]` so the result can be pasted into Jira or
  * Confluence safely without leaking values or re-triggering secret alerts.
  */
-export function sanitizeDraftText(raw: string | null | undefined, options?: { allowlist?: readonly string[] }): SanitizeResult {
+export function sanitizeDraftText(
+  raw: string | null | undefined,
+  options?: { allowlist?: readonly string[]; customPrefixes?: readonly string[] },
+): SanitizeResult {
   if (!raw) {
     return {
       sanitizedText: '',
@@ -52,9 +55,10 @@ export function sanitizeDraftText(raw: string | null | undefined, options?: { al
     };
   }
   const allowlist = options?.allowlist;
-  const { spans, input, truncated } = findSecretSpans(raw, { allowlist, maxChars: MAX_SANITIZE_CHARS });
+  const customPrefixes = options?.customPrefixes;
+  const { spans, input, truncated } = findSecretSpans(raw, { allowlist, customPrefixes, maxChars: MAX_SANITIZE_CHARS });
   // Reuse scanText for the exact deduplicated finding summary & masked previews.
-  const scan = scanText(input, { location: { kind: 'text', ref: 'pre-paste' }, allowlist });
+  const scan = scanText(input, { location: { kind: 'text', ref: 'pre-paste' }, allowlist, customPrefixes });
 
   let sanitizedText = '';
   let cursor = 0;

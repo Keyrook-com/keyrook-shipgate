@@ -38,6 +38,7 @@ import type { ReleaseAttestation } from '../core/attestation';
 import type { Verdict } from '../core/context-engine';
 import type { Severity } from '../core/detectors';
 import { ROTATE_STEP, type StoredFinding } from '../core/findings';
+import { LICENSE_INACTIVE_MESSAGE } from '../core/license';
 import { AUTOMATED_ACTORS, ERASED_ACCOUNT } from '../core/personal-data';
 import { formatDurationCompact, type GateLifecycle } from '../core/project-summary';
 export { formatDurationCompact };
@@ -254,8 +255,12 @@ export function Loading({ label }: { label: string }) {
 }
 
 export function LoadError({ message }: { message: string }) {
+  const isLicense = message === LICENSE_INACTIVE_MESSAGE || /Marketplace license is inactive/i.test(message);
   return (
-    <SectionMessage appearance="error" title="ShipGate could not load">
+    <SectionMessage
+      appearance={isLicense ? 'warning' : 'error'}
+      title={isLicense ? 'Marketplace license inactive' : 'ShipGate could not load'}
+    >
       <Text>{message}</Text>
     </SectionMessage>
   );
