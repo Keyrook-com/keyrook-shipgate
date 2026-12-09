@@ -34,6 +34,7 @@ import ForgeReconciler, {
   Tabs,
   Text,
   TextArea,
+  Textfield,
   Toggle,
   Tooltip,
   xcss,
@@ -42,7 +43,8 @@ import type { ReleaseAttestation } from '../core/attestation';
 import type { AuditEvent } from '../core/audit';
 import type { ProjectPolicy } from '../core/policy';
 import type { SanitizeResult } from '../core/sanitizer';
-import type { issuePanelState, projectOverview } from '../services/shipgate';
+import type { JiraVersion } from '../services/atlassian';
+import type { PolicySimulationResult, ReleaseTrainEvaluation, issuePanelState, projectOverview } from '../services/shipgate';
 import {
   AttestationModal,
   DETECTOR_COUNT,
@@ -58,6 +60,7 @@ import {
   VerdictLozenge,
   call,
   flag,
+  formatDurationCompact,
   inputValue,
   messageOf,
   relativeTime,
@@ -200,6 +203,81 @@ function parseAllowlistText(raw: string): string[] {
     .split(/[\n,]+/)
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
+}
+
+function PolicySimulator({
+  getAllowlist,
+  blockOnMediumSecrets,
+}: {
+  getAllowlist: () => string[];
+  blockOnMediumSecrets: boolean;
+}) {
+  const { busy, run } = useMutation();
+  const sampleRef = useRef('');
+  const [result, setResult] = useState<PolicySimulationResult | null>(null);
+
+  const simulate = async () => {
+    const text = sampleRef.current.trim();
+    if (!text) return;
+    const res = await run('simulate-policy', () =>
+      call<PolicySimulationResult>('testPolicyDraft', {
+        text,
+        allowlist: getAllowlist(),
+        blockOnMediumSecrets,
+      }),
+    );
+    if (res) setResult(res);
+  };
+
+  return (
+    <Box xcss={card}>
+      <Stack space="space.150">
+        <Stack space="space.050">
+          <Heading size="small">Test draft policy (in-memory dry run)</Heading>
+          <Text size="small" color="color.text.subtle">
+            Paste a sample snippet to see whether your unsaved allowlist and Medium-severity toggle would block or allow it. Nothing is saved.
+          </Text>
+        </Stack>
+        <TextArea
+          id="policy-simulator-input"
+          isMonospaced
+          minimumRows={3}
+          spellCheck={false}
+          placeholder="Paste a synthetic token, internal mock URI, or Kubernetes Secret YAML snippet…"
+          onChange={(e) => {
+            sampleRef.current = inputValue(e);
+          }}
+        />
+        <Inline space="space.100" alignBlock="center" shouldWrap>
+          <Button appearance="subtle" isDisabled={busy !== null} onClick={() => void simulate()}>
+            {busy === 'simulate-policy' ? 'Testing…' : 'Test against draft policy'}
+          </Button>
+          {result ? (
+            <Lozenge appearance={result.wouldBlock ? 'removed' : 'success'} isBold>
+              {result.wouldBlock ? `Would block (${result.blockingCount} blocking)` : 'Would pass'}
+            </Lozenge>
+          ) : null}
+          {result && result.ignoredByAllowlist > 0 ? (
+            <Lozenge appearance="inprogress">{`${result.ignoredByAllowlist} suppressed by allowlist`}</Lozenge>
+          ) : null}
+        </Inline>
+        {result && result.totalFindings > 0 ? (
+          <Stack space="space.075">
+            <Text size="small" color="color.text.subtle">
+              {`Matched ${result.totalFindings} finding${result.totalFindings === 1 ? '' : 's'} under the draft policy:`}
+            </Text>
+            <CodeBlock language="text" text={result.sanitizedText} shouldWrapLongLines />
+          </Stack>
+        ) : result ? (
+          <Text size="small" color="color.text.subtle">
+            {result.ignoredByAllowlist > 0
+              ? `All ${result.ignoredByAllowlist} match${result.ignoredByAllowlist === 1 ? '' : 'es'} matched your Safe literal allowlist and would be ignored.`
+              : `No secrets matched across all ${DETECTOR_COUNT} built-in detectors.`}
+          </Text>
+        ) : null}
+      </Stack>
+    </Box>
+  );
 }
 
 function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
@@ -365,6 +443,10 @@ function PolicyTab({ data, onSaved }: { data: Overview; onSaved: () => void }) {
           </Text>
         )}
       </Inline>
+      <PolicySimulator
+        getAllowlist={() => parseAllowlistText(allowlistRef.current)}
+        blockOnMediumSecrets={draft.blockOnMediumSecrets}
+      />
       <SectionMessage appearance="discovery" title="Native Jira workflow enforcement">
         <Text>
           Want Jira itself to block unsafe transitions? In Project settings → Workflows, edit any transition (for example, Ready for Release or
@@ -538,6 +620,7 @@ const ACCESS = {
 
 const MCP_TOOLS: ReadonlyArray<{ name: string; does: string; access: keyof typeof ACCESS }> = [
   { name: 'evaluate-release-readiness', does: 'Rescans the work item and its linked pages; returns score, verdict, masked findings and next steps', access: 'read' },
+  { name: 'evaluate-release-version', does: 'Evaluates every work item in a Jira Fix Version (release train) for a fail-closed Go / No-Go verdict and compliance packet', access: 'read' },
   { name: 'scan-issue-and-docs', does: 'Live secret scan of a work item or a single Confluence page', access: 'read' },
   { name: 'request-release-gate', does: 'Files a gate request that grants nothing until a project admin approves it', access: 'request' },
   { name: 'verify-release-gate', does: 'Checks signature, revocation, expiry, uses and context drift without using the gate', access: 'read' },
@@ -582,7 +665,7 @@ function McpTab() {
       </Stack>
 
       <Stack space="space.100">
-        <Heading size="small">Nine tools, one trust boundary</Heading>
+        <Heading size="small">Ten tools, one trust boundary</Heading>
         <DynamicTable
           head={{
             cells: [
@@ -605,6 +688,215 @@ function McpTab() {
           environment suffix to tool names, such as _development.
         </Text>
       </Stack>
+    </Stack>
+  );
+}
+
+// ───────────────────────────── Release trains ─────────────────────────────
+
+function releaseVerdictAppearance(verdict: ReleaseTrainEvaluation['report']['verdict']) {
+  if (verdict === 'GO') return 'success' as const;
+  if (verdict === 'NEEDS_SIGNOFF') return 'warning' as const;
+  if (verdict === 'EMPTY') return 'information' as const;
+  return 'error' as const;
+}
+
+function releaseVerdictTitle(verdict: ReleaseTrainEvaluation['report']['verdict']) {
+  if (verdict === 'GO') return 'GO: release train is ship ready';
+  if (verdict === 'NEEDS_SIGNOFF') return 'HOLD: work items awaiting human sign-off';
+  if (verdict === 'EMPTY') return 'No work items in this Fix Version';
+  if (verdict === 'NO_GO_DEPENDENCY') return 'NO-GO: unresolved blocking dependencies';
+  return 'NO-GO: leaked secrets in release train';
+}
+
+function ReleasesTab({ projectKey, onEvaluated }: { projectKey: string; onEvaluated: () => void }) {
+  const { busy, run } = useMutation();
+  const [versions, setVersions] = useState<JiraVersion[]>([]);
+  const [loadingVersions, setLoadingVersions] = useState(true);
+  const [selectedVersion, setSelectedVersion] = useState('');
+  const manualVersionRef = useRef('');
+  const [evaluation, setEvaluation] = useState<ReleaseTrainEvaluation | null>(null);
+  const [packetOpen, setPacketOpen] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const list = await call<JiraVersion[]>('listProjectReleases');
+        if (!alive) return;
+        setVersions(list);
+        if (list[0]) setSelectedVersion(list[0].name);
+      } catch {
+        // Leave empty so user can still enter a version name manually.
+      } finally {
+        if (alive) setLoadingVersions(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [projectKey]);
+
+  const versionOptions = versions.map((v) => ({
+    label: `${v.name}${v.released ? ' (Released)' : ' (Unreleased)'}${v.releaseDate ? ` · ${v.releaseDate}` : ''}`,
+    value: v.name,
+  }));
+
+  const evaluateVersion = async () => {
+    const chosen = selectedVersion || manualVersionRef.current.trim();
+    const res = await run('eval-release', () =>
+      call<ReleaseTrainEvaluation>('evaluateReleaseVersion', chosen ? { versionName: chosen } : {}),
+    );
+    if (res) {
+      setEvaluation(res);
+      onEvaluated();
+    }
+  };
+
+  const report = evaluation?.report;
+
+  return (
+    <Stack space="space.200">
+      <SectionMessage appearance="information" title="Release Train Gate (Jira Fix Version)">
+        <Text>
+          Evaluate every work item in a Jira Fix Version and its linked Confluence runbooks in one pass. ShipGate fails closed if any item
+          has an unrotated secret, unresolved blocker, drifted gate, or missing human sign-off.
+        </Text>
+      </SectionMessage>
+
+      {loadingVersions ? (
+        <Loading label={`Loading Fix Versions in ${projectKey}…`} />
+      ) : (
+        <Inline space="space.150" alignBlock="end" shouldWrap>
+          {versionOptions.length > 0 ? (
+            <Stack space="space.075">
+              <Label labelFor="shipgate-release-select">Jira Fix Version</Label>
+              <Select
+                inputId="shipgate-release-select"
+                options={versionOptions}
+                value={versionOptions.find((o) => o.value === selectedVersion) ?? null}
+                placeholder="Select a Fix Version"
+                onChange={(opt: { label: string; value: string } | null) => {
+                  if (opt) setSelectedVersion(opt.value);
+                }}
+              />
+            </Stack>
+          ) : (
+            <Stack space="space.075">
+              <Label labelFor="shipgate-release-manual">Fix Version name</Label>
+              <Textfield
+                id="shipgate-release-manual"
+                placeholder="e.g. v2.4.0 (create in Jira → Releases first)"
+                onChange={(e) => {
+                  manualVersionRef.current = inputValue(e);
+                }}
+              />
+            </Stack>
+          )}
+          <Button appearance="primary" isDisabled={busy !== null} onClick={() => void evaluateVersion()}>
+            {busy === 'eval-release' ? 'Evaluating release…' : 'Evaluate release train'}
+          </Button>
+          {evaluation ? (
+            <Button appearance="subtle" isDisabled={busy !== null} onClick={() => setPacketOpen(true)}>
+              Export release packet
+            </Button>
+          ) : null}
+        </Inline>
+      )}
+
+      {!loadingVersions && versionOptions.length === 0 ? (
+        <Text size="small" color="color.text.subtlest">
+          No Fix Versions found in {projectKey} yet. Create a version under Jira → Releases (for example v2.4.0) and assign work items to
+          it, or run evaluate-release-version from Rovo / Atlassian MCP.
+        </Text>
+      ) : null}
+
+      {report ? (
+        <Stack space="space.200">
+          <SectionMessage appearance={releaseVerdictAppearance(report.verdict)} title={`${report.versionName} · ${releaseVerdictTitle(report.verdict)}`}>
+            <Stack space="space.050">
+              {report.blockingReasons.map((reason) => (
+                <Text key={reason}>• {reason}</Text>
+              ))}
+              {report.nextSteps.map((step) => (
+                <Text key={step} color="color.text.subtle">
+                  Next: {step}
+                </Text>
+              ))}
+            </Stack>
+          </SectionMessage>
+
+          <Inline space="space.150" shouldWrap alignBlock="stretch">
+            <Stat label="Release confidence" value={`${report.readinessScore}/100`}>
+              <ProgressBar
+                value={report.readinessScore / 100}
+                appearance={report.verdict === 'GO' ? 'success' : 'default'}
+                ariaLabel={`Release confidence ${report.readinessScore} out of 100`}
+              />
+            </Stat>
+            <Stat label="Work items ready" value={`${report.counts.shipReady} / ${report.totalIssues}`}>
+              <Text size="small" color="color.text.subtlest">
+                {`${report.counts.needsSignoff} needs sign-off, ${report.counts.blockedSecrets + report.counts.blockedDependency} blocked`}
+              </Text>
+            </Stat>
+            <Stat label="Open secrets" value={String(report.counts.openSecrets)}>
+              <Text size="small" color="color.text.subtlest">
+                {`${report.counts.blockingSecrets} blocking release`}
+              </Text>
+            </Stat>
+            <Stat label="Active gates" value={String(report.counts.activeGates)}>
+              <Text size="small" color="color.text.subtlest">
+                {`${report.counts.driftedGates} drifted, ${report.counts.pendingGates} waiting`}
+              </Text>
+            </Stat>
+          </Inline>
+
+          <DynamicTable
+            head={{
+              cells: [
+                { key: 'issue', content: 'Work item' },
+                { key: 'summary', content: 'Summary' },
+                { key: 'verdict', content: 'Verdict' },
+                { key: 'score', content: 'Score' },
+                { key: 'secrets', content: 'Open secrets' },
+                { key: 'gates', content: 'Active gates' },
+              ],
+            }}
+            rows={report.items.map((item) => ({
+              key: item.issueKey,
+              cells: [
+                { key: 'issue', content: <IssueLink issueKey={item.issueKey} /> },
+                { key: 'summary', content: item.summary },
+                { key: 'verdict', content: <VerdictLozenge verdict={item.verdict} /> },
+                { key: 'score', content: `${item.score}/100` },
+                { key: 'secrets', content: String(item.openSecrets) },
+                {
+                  key: 'gates',
+                  content:
+                    item.driftedGates > 0 ? `${item.activeGates} (${item.driftedGates} drifted)` : String(item.activeGates),
+                },
+              ],
+            }))}
+            emptyView={<Text>No work items are assigned to this Fix Version yet.</Text>}
+          />
+
+          <Text size="small" color="color.text.subtlest">
+            Embed this live release card in Confluence Release Notes using the ShipGate: Release Readiness macro with target{' '}
+            <Code>{`${projectKey}@${report.versionName}`}</Code>.
+          </Text>
+        </Stack>
+      ) : null}
+
+      <ModalTransition>
+        {packetOpen && evaluation ? (
+          <AttestationModal
+            title={`Release train packet: ${evaluation.report.projectKey} @ ${evaluation.report.versionName}`}
+            subtitle="Copy into Confluence Release Notes, a GitHub Release body, or a change advisory board ticket."
+            attestation={evaluation.attestation}
+            onClose={() => setPacketOpen(false)}
+          />
+        ) : null}
+      </ModalTransition>
     </Stack>
   );
 }
@@ -922,6 +1214,16 @@ function ProjectPage() {
           </Text>
         </SectionMessage>
       ) : null}
+      {summary.sla.overdueOpen > 0 ? (
+        <SectionMessage
+          appearance="error"
+          title={`${summary.sla.overdueOpen} open secret${summary.sla.overdueOpen === 1 ? '' : 's'} past rotation SLA`}
+        >
+          <Text>
+            {`${summary.sla.overdueBySeverity.CRITICAL} critical (>1h), ${summary.sla.overdueBySeverity.HIGH} high (>24h), ${summary.sla.overdueBySeverity.MEDIUM} medium (>72h). Oldest unresolved exposure: ${formatDurationCompact(summary.sla.oldestOpenMs)}.`}
+          </Text>
+        </SectionMessage>
+      ) : null}
       {summary.issuesScanned === 0 ? (
         <SectionMessage appearance="information" title="Nothing scanned yet">
           <Text>
@@ -943,11 +1245,19 @@ function ProjectPage() {
           </Text>
         </Stat>
         <Stat label="Open secrets" value={String(totalOpen)}>
-          <Inline space="space.050">
+          <Inline space="space.050" shouldWrap>
             <Lozenge appearance="removed" isBold>{`${open.CRITICAL} critical`}</Lozenge>
             <Lozenge appearance="removed">{`${open.HIGH} high`}</Lozenge>
             <Lozenge appearance="moved">{`${open.MEDIUM} medium`}</Lozenge>
+            {summary.sla.overdueOpen > 0 ? (
+              <Lozenge appearance="removed" isBold>{`${summary.sla.overdueOpen} SLA overdue`}</Lozenge>
+            ) : null}
           </Inline>
+          <Text size="small" color="color.text.subtlest">
+            {summary.sla.rotatedSampleCount > 0
+              ? `Rotation MTTR: ${formatDurationCompact(summary.sla.meanTimeToRotateMs)} (${summary.sla.rotatedSampleCount} rotated)`
+              : 'SLA: 1h critical, 24h high'}
+          </Text>
         </Stat>
         <Stat label="Work items scanned" value={String(summary.issuesScanned)}>
           <Text size="small" color="color.text.subtlest">
@@ -998,6 +1308,7 @@ function ProjectPage() {
           <Tab>Riskiest work items</Tab>
           <Tab>Recent findings</Tab>
           <Tab>{`Release gates (${summary.gates.ACTIVE} active, ${summary.gates.pending} waiting)`}</Tab>
+          <Tab>Release trains</Tab>
           <Tab>Pre-paste sanitizer</Tab>
           <Tab>Audit trail</Tab>
           <Tab>Policy</Tab>
@@ -1129,6 +1440,12 @@ function ProjectPage() {
                 emptyView={<Text>No release gates yet. Approve one from the ShipGate panel on a work item.</Text>}
               />
             </Stack>
+          </Box>
+        </TabPanel>
+
+        <TabPanel>
+          <Box paddingBlock="space.150">
+            <ReleasesTab projectKey={summary.projectKey} onEvaluated={refresh} />
           </Box>
         </TabPanel>
 

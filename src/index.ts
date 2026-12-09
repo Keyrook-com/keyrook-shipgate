@@ -6,6 +6,7 @@ export { onJiraIssueEvent, onConfluencePageEvent, onConfluenceBylineProperties, 
 export { validateReleaseGateTransition, validateNoLeakedSecretsTransition } from './validators';
 export {
   evaluateReleaseReadiness,
+  evaluateReleaseVersion,
   scanIssueAndDocs,
   requestReleaseGate,
   verifyReleaseGate,

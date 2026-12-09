@@ -79,6 +79,20 @@ function isRealDatabaseCredential(password: string, groups: MatchGroups): boolea
 function genericAssignmentIsSecret(value: string): boolean {
   // References to a secret store are the *right* way to handle secrets.
   if (/^(?:process\.env|os\.environ|env\.|secrets\.|vault:|arn:aws:|ssm:|https?:\/\/)/i.test(value)) return false;
+  // Base64-encoded documentation placeholders (e.g. from example K8s YAML) are not real secrets.
+  if (value.length >= 12 && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value)) {
+    try {
+      const buf = Buffer.from(value, 'base64');
+      if (buf.toString('base64') === value) {
+        const decoded = buf.toString('utf8').trim().toLowerCase();
+        if (/^[\x20-\x7e]+$/.test(decoded) && (PLACEHOLDER_PASSWORDS.has(decoded) || /example|sample|dummy|placeholder|changeme|redacted|your_|your-/.test(decoded))) {
+          return false;
+        }
+      }
+    } catch {
+      // Fall through to standard check.
+    }
+  }
   // Real credentials mix letters and digits; prose words and variable names don't.
   return /[0-9]/.test(value) && /[A-Za-z]/.test(value);
 }
@@ -103,6 +117,31 @@ function isRealBasicAuth(encoded: string): boolean {
 function isRealCurlPassword(password: string): boolean {
   if (PLACEHOLDER_PASSWORDS.has(password.toLowerCase())) return false;
   return /[A-Za-z]/.test(password) && /[0-9!@#$%^&*_-]/.test(password);
+}
+
+/**
+ * Validates a base64 value from a Kubernetes Secret `data:` block.
+ * Strict round-trip + printable-ASCII check ensures ordinary plaintext values
+ * that happen to use base64 characters never false-positive (~1 in 10^7).
+ */
+function isDecodedK8sSecret(encoded: string): boolean {
+  if (encoded.length < 20 || encoded.length % 4 !== 0) return false;
+  try {
+    const buf = Buffer.from(encoded, 'base64');
+    if (buf.toString('base64') !== encoded) return false;
+    const decoded = buf.toString('utf8').trim();
+    if (decoded.length < 10 || decoded.length > 300) return false;
+    if (!/^[\x09\x0a\x0d\x20-\x7e]+$/.test(decoded)) return false;
+    const lower = decoded.toLowerCase();
+    if (PLACEHOLDER_PASSWORDS.has(lower)) return false;
+    if (/example|sample|dummy|placeholder|changeme|redacted|your_|your-/.test(lower)) return false;
+    if (/^(?:gh[pousr]_|AKIA|ASIA|sk_(?:live|test)_|xox[baprs]-|postgres(?:ql)?:\/\/|mongodb(?:\+srv)?:\/\/|redis:\/\/|-----BEGIN|\{"auths":)/.test(decoded)) {
+      return true;
+    }
+    return /[A-Za-z]/.test(decoded) && /[0-9!@#$%^&*:/._-]/.test(decoded);
+  } catch {
+    return false;
+  }
 }
 
 export const DETECTORS: readonly Detector[] = [
@@ -535,6 +574,78 @@ export const DETECTORS: readonly Detector[] = [
     validate: isRealCurlPassword,
     preview: (masked, groups) => `curl -u ${groups[1] ?? ''}:${masked}`,
     remediation: 'Rotate the password used with `curl -u` and move HTTP credentials into a `.netrc` file or secret manager.',
+  }),
+  define({
+    id: 'gcp-service-account-key',
+    name: 'Google Cloud service account JSON key',
+    severity: 'CRITICAL',
+    source: `"type"\\s{0,4}:\\s{0,4}"service_account"[\\s\\S]{0,400}?"private_key_id"\\s{0,4}:\\s{0,4}"([a-f0-9]{32,48})"`,
+    priority: 14,
+    minEntropy: 3.0,
+    revealSuffix: false,
+    preview: () => 'gcp-sa:****',
+    remediation: 'Delete the leaked key ID in Google Cloud IAM → Service Accounts → Keys (`gcloud iam service-accounts keys delete`) and switch to Workload Identity Federation.',
+  }),
+  define({
+    id: 'azure-sas-token',
+    name: 'Azure Shared Access Signature (SAS) token',
+    severity: 'CRITICAL',
+    source: `[?&]sv=20\\d{2}-\\d{2}-\\d{2}[^\\s"'<>]{0,240}?&sig=([A-Za-z0-9%+/=_-]{24,120})(?![A-Za-z0-9%+/=_-])`,
+    priority: 15,
+    minEntropy: 3.2,
+    revealSuffix: false,
+    preview: () => 'sig=****',
+    remediation: 'Revoke the stored access policy or rotate the Azure Storage account key that signed the SAS URL, then issue a short-lived user-delegation SAS.',
+  }),
+  define({
+    id: 'aws-presigned-url',
+    name: 'AWS SigV4 presigned URL signature',
+    severity: 'HIGH',
+    source: `[?&]X-Amz-Signature=([a-f0-9]{64})(?![a-f0-9])`,
+    flags: 'i',
+    priority: 15,
+    minEntropy: 3.0,
+    revealSuffix: false,
+    preview: () => 'X-Amz-Signature=****',
+    remediation: 'Rotate the IAM access key or STS session policy that signed the URL if it grants sensitive access, and avoid pasting live presigned URLs in tickets.',
+  }),
+  define({
+    id: 'docker-config-auth',
+    name: 'Docker registry auth credential (base64)',
+    severity: 'CRITICAL',
+    source: `"auth"\\s{0,4}:\\s{0,4}"([A-Za-z0-9+/]{12,240}={0,2})"`,
+    priority: 18,
+    revealSuffix: false,
+    validate: isRealBasicAuth,
+    preview: () => '"auth": "base64(****)"',
+    remediation: 'Revoke the container registry token encoded in `~/.docker/config.json` (or `.dockerconfigjson`) and rotate the cluster imagePullSecret.',
+  }),
+  define({
+    id: 'kubernetes-secret-yaml',
+    name: 'Kubernetes Secret YAML base64 credential',
+    severity: 'CRITICAL',
+    source: `(?:^|\\n)[ \\t]{1,8}([A-Za-z0-9_.-]{0,40}?(?:secret|token|password|passwd|pwd|api[_-]?key|apikey|dsn|database[_-]?url|auth|dockerconfigjson|private[_-]?key|client[_-]?secret|access[_-]?key)[A-Za-z0-9_.-]{0,24})\\s{0,2}:\\s{1,4}["']?([A-Za-z0-9+/]{20,400}={0,2})["']?(?=[ \\t]*(?:#[^\\n]*)?(?:\\n|$))`,
+    flags: 'i',
+    group: 2,
+    priority: 18,
+    revealSuffix: false,
+    validate: isDecodedK8sSecret,
+    preview: (_masked, groups) => `${groups[1] ?? 'data'}: base64(****)`,
+    remediation: 'Rotate the decoded credential at its issuer and re-create the Kubernetes Secret via an external secret operator instead of pasting `kubectl get secret -o yaml`.',
+  }),
+  define({
+    id: 'url-query-secret',
+    name: 'Credential exposed in URL query string',
+    severity: 'HIGH',
+    source: `[?&]((?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?token|secret[_-]?key))=([A-Za-z0-9._~%+/=-]{16,160})(?![A-Za-z0-9._~%+/=-])`,
+    flags: 'i',
+    group: 2,
+    priority: 40,
+    minEntropy: 3.4,
+    revealSuffix: false,
+    validate: genericAssignmentIsSecret,
+    preview: (masked, groups) => `${groups[1] ?? 'token'}=${masked}`,
+    remediation: 'Revoke the token exposed in the URL query parameter (URLs leak into logs and browser history) and pass credentials via Authorization headers.',
   }),
   define({
     id: 'http-bearer-token',

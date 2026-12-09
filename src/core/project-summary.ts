@@ -50,6 +50,48 @@ export interface ScanSnapshot {
   findings: readonly StoredFinding[];
 }
 
+export const SLA_HOURS: Readonly<Record<Severity, number>> = Object.freeze({
+  CRITICAL: 1,
+  HIGH: 24,
+  MEDIUM: 72,
+});
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/** True when an open finding has exceeded the rotation SLA for its severity. */
+export function isOverdueFinding(
+  finding: Pick<StoredFinding, 'status' | 'severity' | 'firstSeenAt'>,
+  now: number,
+): boolean {
+  if (finding.status !== 'OPEN') return false;
+  return now - finding.firstSeenAt > SLA_HOURS[finding.severity] * HOUR_MS;
+}
+
+/** Human-readable compact duration for MTTR and secret exposure age (e.g. "14m", "2h 15m", "3d 4h"). */
+export function formatDurationCompact(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return 'n/a';
+  const totalMinutes = Math.round(ms / 60_000);
+  if (totalMinutes < 1) return '< 1m';
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remMin = totalMinutes % 60;
+  if (totalHours < 24) return remMin > 0 ? `${totalHours}h ${remMin}m` : `${totalHours}h`;
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+export interface RemediationSlaSummary {
+  /** Mean Time to Rotate (ms) across findings rotated in this project; null when none rotated yet. */
+  meanTimeToRotateMs: number | null;
+  rotatedSampleCount: number;
+  /** Open findings past their severity SLA (>1h Critical, >24h High, >72h Medium). */
+  overdueOpen: number;
+  overdueBySeverity: Record<Severity, number>;
+  /** Age (ms) of the oldest currently open finding; null when none open. */
+  oldestOpenMs: number | null;
+}
+
 export interface ProjectSummary {
   projectKey: string;
   issuesScanned: number;
@@ -70,6 +112,7 @@ export interface ProjectSummary {
     firstSeenAt: number;
   }>;
   hygieneScore: number;
+  sla: RemediationSlaSummary;
 }
 
 const RISK_POINTS: Record<Severity, number> = { CRITICAL: 10, HIGH: 5, MEDIUM: 1 };
@@ -84,15 +127,25 @@ export function summarizeProject(
   now: number,
 ): ProjectSummary {
   const totals = emptyCounts();
+  const overdueBySeverity = emptyCounts();
   let rotated = 0;
   let dismissed = 0;
+  let rotationSumMs = 0;
+  let rotationSamples = 0;
+  let oldestOpenMs: number | null = null;
   const perIssue: ProjectSummary['riskiestIssues'] = [];
   const recent: ProjectSummary['recentFindings'] = [];
 
   for (const scan of scans) {
     const open = emptyCounts();
     for (const finding of scan.findings) {
-      if (finding.status === 'ROTATED') rotated += 1;
+      if (finding.status === 'ROTATED') {
+        rotated += 1;
+        if (typeof finding.rotatedAt === 'number' && finding.rotatedAt >= finding.firstSeenAt) {
+          rotationSumMs += finding.rotatedAt - finding.firstSeenAt;
+          rotationSamples += 1;
+        }
+      }
       if (finding.status === 'DISMISSED') dismissed += 1;
       recent.push({
         issueKey: scan.issueKey,
@@ -108,10 +161,16 @@ export function summarizeProject(
     for (const finding of openFindings(scan.findings)) {
       open[finding.severity] += 1;
       totals[finding.severity] += 1;
+      const ageMs = Math.max(0, now - finding.firstSeenAt);
+      if (oldestOpenMs === null || ageMs > oldestOpenMs) oldestOpenMs = ageMs;
+      if (isOverdueFinding(finding, now)) overdueBySeverity[finding.severity] += 1;
     }
     const riskPoints = open.CRITICAL * RISK_POINTS.CRITICAL + open.HIGH * RISK_POINTS.HIGH + open.MEDIUM * RISK_POINTS.MEDIUM;
     if (riskPoints > 0) perIssue.push({ issueKey: scan.issueKey, summary: scan.summary, open, riskPoints });
   }
+
+  const overdueOpen = overdueBySeverity.CRITICAL + overdueBySeverity.HIGH + overdueBySeverity.MEDIUM;
+  const meanTimeToRotateMs = rotationSamples > 0 ? Math.round(rotationSumMs / rotationSamples) : null;
 
   const gateCounts: ProjectSummary['gates'] = { ACTIVE: 0, REVOKED: 0, EXPIRED: 0, EXHAUSTED: 0, pending: pending.length };
   for (const gate of gates) gateCounts[gateLifecycle(gate, now)] += 1;
@@ -131,5 +190,12 @@ export function summarizeProject(
     riskiestIssues: perIssue.sort((a, b) => b.riskPoints - a.riskPoints || a.issueKey.localeCompare(b.issueKey)).slice(0, 5),
     recentFindings: recent.sort((a, b) => b.firstSeenAt - a.firstSeenAt).slice(0, 10),
     hygieneScore,
+    sla: {
+      meanTimeToRotateMs,
+      rotatedSampleCount: rotationSamples,
+      overdueOpen,
+      overdueBySeverity,
+      oldestOpenMs,
+    },
   };
 }

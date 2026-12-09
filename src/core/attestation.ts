@@ -5,7 +5,7 @@
 import type { AuditEvent, ChainCheck } from './audit';
 import type { ShipAssessment } from './context-engine';
 import type { StoredFinding } from './findings';
-import type { GateView, ProjectSummary } from './project-summary';
+import { formatDurationCompact, type GateView, type ProjectSummary } from './project-summary';
 import type { ProjectPolicy } from './policy';
 
 export interface ReleaseAttestation {
@@ -178,6 +178,7 @@ export function buildProjectAttestation(input: ProjectAttestationInput): Release
     openSecrets: input.summary.openFindings,
     rotatedSecrets: input.summary.rotatedFindings,
     dismissedSecrets: input.summary.dismissedFindings,
+    sla: input.summary.sla,
     gates: input.summary.gates,
     policy: input.policy,
     auditChain: {
@@ -192,6 +193,7 @@ export function buildProjectAttestation(input: ProjectAttestationInput): Release
     '',
     `- **Hygiene Score:** **${input.summary.hygieneScore}%** (${input.summary.issuesScanned} work items scanned, ${input.summary.issuesWithOpenFindings} with open secrets)`,
     `- **Open Secrets:** ${totalOpen} (${input.summary.openFindings.CRITICAL} critical, ${input.summary.openFindings.HIGH} high, ${input.summary.openFindings.MEDIUM} medium) · **Rotated:** ${input.summary.rotatedFindings}${input.summary.dismissedFindings > 0 ? ` · **Dismissed:** ${input.summary.dismissedFindings}` : ''}`,
+    `- **Remediation SLA:** MTTR \`${formatDurationCompact(input.summary.sla.meanTimeToRotateMs)}\`${input.summary.sla.rotatedSampleCount > 0 ? ` (${input.summary.sla.rotatedSampleCount} rotated)` : ''} · **Overdue open:** ${input.summary.sla.overdueOpen} (SLA: 1h Critical, 24h High, 72h Medium)`,
     `- **Release Gates:** ${input.summary.gates.ACTIVE} active, ${input.summary.gates.pending} pending, ${input.summary.gates.REVOKED} revoked, ${input.summary.gates.EXHAUSTED} used`,
     `- **Policy:** min score \`${input.policy.minShipScore}\`, runbook required \`${input.policy.requireRunbook ? 'on' : 'off'}\`, auto-comment alert \`${input.policy.autoCommentOnLeak ? 'on' : 'off'}\`, four-eyes \`${input.policy.requireSeparateApprover ? 'on' : 'off'}\`, block medium \`${input.policy.blockOnMediumSecrets ? 'on' : 'off'}\`, allowlist \`${input.policy.allowlist.length}\``,
     `- **Audit Chain:** ${input.auditChain.ok ? `Verified (${input.auditChain.length} SHA-256 linked events${headHash ? `, head \`${headHash.slice(0, 16)}\`` : ''})` : 'Integrity check failed'}`,

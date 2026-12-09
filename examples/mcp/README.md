@@ -1,6 +1,6 @@
 # MCP Client Configurations for Keyrook ShipGate
 
-Copy-ready configurations to connect coding agents to Keyrook ShipGate's hosted Atlassian MCP endpoint (`rovo:mcp`, OAuth 2.1, 9 tools):
+Copy-ready configurations to connect coding agents to Keyrook ShipGate's hosted Atlassian MCP endpoint (`rovo:mcp`, OAuth 2.1, 10 tools):
 
 ```
 https://mcp.atlassian.com/forge/117ce2f5-4439-43e0-a658-e4bd1fbd51d0

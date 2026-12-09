@@ -39,17 +39,20 @@ modules:
         - Use verify-release-gate to check a gate. Use consume-release-gate only when the user confirms they are shipping right now.
         - Use revoke-release-gate only when the user asks to revoke a gate or reports an incident. Ask for a short reason.
         - For project-wide questions (hygiene, active gates, audit trail), call review-project-release-hygiene.
+        - For Fix Version or release-train questions (for example "is release v2.4 safe to ship?"), call evaluate-release-version.
         - When asked to clean or scrub a log, stack trace, or config snippet before posting to Jira or Confluence, call sanitize-before-post.
         - When asked for a release attestation, PR check summary, or compliance report, call export-release-attestation.
         - If an action returns ok=false, explain its message plainly and suggest the fix.
         - Keep answers short and scannable. Use bullets for findings and blockers.
       conversationStarters:
         - Is this work item safe to ship right now?
+        - Is our next Fix Version release safe to ship?
         - Scan this work item and its linked Confluence pages for leaked secrets
         - Export a release attestation for this work item
         - Show active release gates and the audit trail for this project
       actions:
         - evaluate-release-readiness
+        - evaluate-release-version
         - scan-issue-and-docs
         - request-release-gate
         - verify-release-gate
@@ -68,6 +71,7 @@ modules:
       dependencies:
         tools:
           - evaluate-release-readiness
+          - evaluate-release-version
           - scan-issue-and-docs
           - request-release-gate
           - verify-release-gate
@@ -82,6 +86,7 @@ modules:
       name: ShipGate release gate
       tools:
         - evaluate-release-readiness
+        - evaluate-release-version
         - scan-issue-and-docs
         - request-release-gate
         - verify-release-gate
@@ -95,6 +100,7 @@ modules:
     - key: shipgate-automation
       actions:
         - evaluate-release-readiness
+        - evaluate-release-version
         - scan-issue-and-docs
         - sanitize-before-post
         - export-release-attestation
@@ -144,6 +150,65 @@ modules:
           description: Count of currently valid, non-drifted release gates
       outputContext:
         entityName: readiness
+        outputType: OBJECT
+        outputDomain: shipgate
+    - key: evaluate-release-version
+      name: "ShipGate: Evaluate release version"
+      function: release-version-fn
+      actionVerb: GET
+      config:
+        resource: automation-config
+        render: native
+      description: >-
+        Evaluates every Jira work item in a Fix Version release train and its linked Confluence runbooks,
+        returning a fail-closed Go / No-Go verdict, average Ship Confidence, secret counts, active gates,
+        and a Markdown compliance packet.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key such as PLAT. Defaults to the project of the work item in view.
+        versionName:
+          title: Fix Version name
+          type: string
+          required: false
+          description: Jira Fix Version name such as v2.4.0. Defaults to the next unreleased version in the project.
+      outputs:
+        projectKey:
+          type: string
+          nullable: false
+          description: Jira project key that was evaluated
+        versionName:
+          type: string
+          nullable: false
+          description: Jira Fix Version name that was evaluated
+        verdict:
+          type: string
+          nullable: false
+          description: Release train verdict (GO, NO_GO_SECRETS, NO_GO_DEPENDENCY, NEEDS_SIGNOFF, or EMPTY)
+        readinessScore:
+          type: number
+          nullable: false
+          description: Average 0 to 100 Ship Confidence score across the release (capped on secret/dependency blocks)
+        totalIssues:
+          type: number
+          nullable: false
+          description: Total work items evaluated in this Fix Version
+        shipReadyIssues:
+          type: number
+          nullable: false
+          description: Count of work items currently Ship ready
+        openSecrets:
+          type: number
+          nullable: false
+          description: Total unrotated open secrets across all work items in this Fix Version
+        activeGates:
+          type: number
+          nullable: false
+          description: Count of currently valid, non-drifted release gates across this Fix Version
+      outputContext:
+        entityName: release
         outputType: OBJECT
         outputDomain: shipgate
     - key: scan-issue-and-docs
@@ -460,6 +525,8 @@ modules:
       handler: index.resolver
     - key: evaluate-fn
       handler: index.evaluateReleaseReadiness
+    - key: release-version-fn
+      handler: index.evaluateReleaseVersion
     - key: scan-fn
       handler: index.scanIssueAndDocs
     - key: request-gate-fn

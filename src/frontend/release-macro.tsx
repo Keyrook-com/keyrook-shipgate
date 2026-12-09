@@ -25,11 +25,12 @@ import ForgeReconciler, {
   xcss,
 } from '@forge/react';
 import type { confluenceMacroState } from '../services/shipgate';
-import { LoadError, Loading, Person, VerdictLozenge, call, messageOf, relativeTime, scopeLabel } from './shared';
+import { LoadError, Loading, Person, VerdictLozenge, call, formatDurationCompact, messageOf, relativeTime, scopeLabel } from './shared';
 
 type MacroState = Awaited<ReturnType<typeof confluenceMacroState>>;
 type IssueMacroState = Extract<MacroState, { mode: 'issue' }>;
 type ProjectMacroState = Extract<MacroState, { mode: 'project' }>;
+type ReleaseMacroState = Extract<MacroState, { mode: 'release' }>;
 
 interface MacroConfigValues {
   issueKey?: string;
@@ -54,12 +55,12 @@ function MacroConfig() {
   const config = useConfig() as MacroConfigValues | undefined;
   return (
     <>
-      <Label labelFor="issueKey">Jira work item or project key (e.g. PLAT-33510 or PLAT)</Label>
+      <Label labelFor="issueKey">Jira work item, release version, or project key (e.g. PLAT-33510, PLAT@v2.4.0, or PLAT)</Label>
       <Textfield
         id="issueKey"
         name="issueKey"
         defaultValue={config?.issueKey ?? ''}
-        placeholder="e.g. PLAT-33510 or PLAT"
+        placeholder="e.g. PLAT-33510, PLAT@v2.4.0, or PLAT"
       />
     </>
   );
@@ -192,6 +193,12 @@ function ProjectMacroCard({ data, loading, error, onRefresh }: { data: ProjectMa
           </Lozenge>
           <Lozenge appearance="default">{`${data.issuesScanned} scanned`}</Lozenge>
           <Lozenge appearance="default">{`${data.rotatedFindings} rotated`}</Lozenge>
+          {data.sla.rotatedSampleCount > 0 ? (
+            <Lozenge appearance="default">{`MTTR ${formatDurationCompact(data.sla.meanTimeToRotateMs)}`}</Lozenge>
+          ) : null}
+          {data.sla.overdueOpen > 0 ? (
+            <Lozenge appearance="removed" isBold>{`${data.sla.overdueOpen} SLA overdue`}</Lozenge>
+          ) : null}
           {data.dismissedFindings > 0 ? <Lozenge appearance="default">{`${data.dismissedFindings} dismissed`}</Lozenge> : null}
           <Lozenge appearance={data.gates.ACTIVE > 0 ? 'success' : 'default'}>{`${data.gates.ACTIVE} active gate${data.gates.ACTIVE === 1 ? '' : 's'}`}</Lozenge>
           {data.gates.pending > 0 ? <Lozenge appearance="inprogress">{`${data.gates.pending} waiting`}</Lozenge> : null}
@@ -253,9 +260,127 @@ function ProjectMacroCard({ data, loading, error, onRefresh }: { data: ProjectMa
   );
 }
 
+function releaseVerdictBadge(verdict: ReleaseMacroState['verdict']) {
+  if (verdict === 'GO') return { appearance: 'success' as const, label: 'Go: release ready' };
+  if (verdict === 'NEEDS_SIGNOFF') return { appearance: 'moved' as const, label: 'Needs sign-off' };
+  if (verdict === 'EMPTY') return { appearance: 'default' as const, label: 'No work items' };
+  if (verdict === 'NO_GO_DEPENDENCY') return { appearance: 'removed' as const, label: 'No-Go: dependency' };
+  return { appearance: 'removed' as const, label: 'No-Go: leaked secrets' };
+}
+
+function ReleaseTrainMacroCard({
+  data,
+  loading,
+  error,
+  onRefresh,
+}: {
+  data: ReleaseMacroState;
+  loading: boolean;
+  error: string | null;
+  onRefresh: () => void;
+}) {
+  const badge = releaseVerdictBadge(data.verdict);
+  return (
+    <Box xcss={cardStyle}>
+      <Stack space="space.150">
+        <Inline spread="space-between" alignBlock="center" shouldWrap>
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Heading size="small">{`Keyrook ShipGate · ${data.projectKey} @ ${data.versionName}`}</Heading>
+            <Lozenge appearance={badge.appearance} isBold>
+              {badge.label}
+            </Lozenge>
+            <Lozenge appearance={data.auditChainOk ? 'success' : 'removed'}>
+              {data.auditChainOk ? `SHA-256 audit verified (${data.auditCount})` : 'Audit chain broken'}
+            </Lozenge>
+          </Inline>
+          <Button appearance="subtle" spacing="compact" iconBefore="refresh" isDisabled={loading} onClick={onRefresh}>
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </Button>
+        </Inline>
+
+        <Inline space="space.075" alignBlock="baseline">
+          <Heading size="medium">{String(data.readinessScore)}</Heading>
+          <Text size="small" color="color.text.subtle">{`/ 100 Release Confidence (${data.counts.shipReady}/${data.totalIssues} work items Ship ready)`}</Text>
+        </Inline>
+
+        <ProgressBar
+          value={data.readinessScore / 100}
+          appearance={data.verdict === 'GO' ? 'success' : 'default'}
+          ariaLabel={`Release confidence ${data.readinessScore} out of 100`}
+        />
+
+        <Inline space="space.075" shouldWrap>
+          <Lozenge appearance={data.counts.openSecrets > 0 ? 'removed' : 'success'}>
+            {`${data.counts.openSecrets} open secret${data.counts.openSecrets === 1 ? '' : 's'}`}
+          </Lozenge>
+          <Lozenge appearance={data.counts.activeGates > 0 ? 'success' : 'default'}>
+            {`${data.counts.activeGates} active gate${data.counts.activeGates === 1 ? '' : 's'}`}
+          </Lozenge>
+          {data.counts.driftedGates > 0 ? (
+            <Lozenge appearance="moved">{`${data.counts.driftedGates} drifted`}</Lozenge>
+          ) : null}
+          {data.releaseDate ? <Lozenge appearance="default">{`Target ${data.releaseDate}`}</Lozenge> : null}
+        </Inline>
+
+        {data.blockingReasons[0] ? (
+          <Text size="small" color="color.text.subtle">
+            {data.blockingReasons[0]}
+          </Text>
+        ) : null}
+
+        {data.items.length > 0 ? (
+          <DynamicTable
+            head={{
+              cells: [
+                { key: 'issue', content: 'Work item' },
+                { key: 'verdict', content: 'Verdict' },
+                { key: 'score', content: 'Score' },
+                { key: 'secrets', content: 'Open secrets' },
+                { key: 'gates', content: 'Active gates' },
+              ],
+            }}
+            rows={data.items.map((item) => ({
+              key: item.issueKey,
+              cells: [
+                { key: 'issue', content: <Link href={`/browse/${item.issueKey}`} openNewTab>{item.issueKey}</Link> },
+                { key: 'verdict', content: <VerdictLozenge verdict={item.verdict} /> },
+                { key: 'score', content: `${item.score}/100` },
+                { key: 'secrets', content: String(item.openSecrets) },
+                { key: 'gates', content: String(item.activeGates) },
+              ],
+            }))}
+          />
+        ) : null}
+
+        {error ? <LoadError message={error} /> : null}
+
+        <Inline space="space.150" alignBlock="center" shouldWrap>
+          <Link
+            href={`/issues/?jql=${encodeURIComponent(`project = "${data.projectKey}" AND fixVersion = "${data.versionName}"`)}`}
+            openNewTab
+          >
+            Open Fix Version in Jira
+          </Link>
+          {data.auditHeadHash ? (
+            <>
+              <Text size="small" color="color.text.subtlest">
+                Audit head
+              </Text>
+              <Code>{data.auditHeadHash}</Code>
+            </>
+          ) : null}
+          <Text size="small" color="color.text.subtlest">
+            {`Checked ${relativeTime(data.evaluatedAt)}`}
+          </Text>
+        </Inline>
+      </Stack>
+    </Box>
+  );
+}
+
 function ReleaseMacro() {
   const config = useConfig() as MacroConfigValues | undefined;
-  const target = typeof config?.issueKey === 'string' ? config.issueKey.trim().toUpperCase() : '';
+  const target = typeof config?.issueKey === 'string' ? config.issueKey.trim() : '';
   const [data, setData] = useState<MacroState | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -288,8 +413,8 @@ function ReleaseMacro() {
     return (
       <SectionMessage appearance="information" title="Configure ShipGate: Release Readiness">
         <Text>
-          Edit this macro and enter a Jira work item key (like PLAT-33510) for a live Release Readiness card, or a Jira project key (like
-          PLAT) for a live Project Security &amp; Release Hygiene summary.
+          Edit this macro and enter a Jira work item key (like PLAT-33510), a Fix Version release train (like PLAT@v2.4.0), or a Jira project
+          key (like PLAT).
         </Text>
       </SectionMessage>
     );
@@ -299,6 +424,9 @@ function ReleaseMacro() {
     return loading ? <Loading label={`Checking ${target} in ShipGate…`} /> : <LoadError message={error ?? `Could not load ${target}`} />;
   }
 
+  if (data.mode === 'release') {
+    return <ReleaseTrainMacroCard data={data} loading={loading} error={error} onRefresh={() => void load()} />;
+  }
   if (data.mode === 'project') {
     return <ProjectMacroCard data={data} loading={loading} error={error} onRefresh={() => void load()} />;
   }

@@ -108,6 +108,57 @@ export async function searchRecentIssueKeys(principal: Principal, projectKey: st
   return (result.issues ?? []).map((issue) => issue.key).filter((key): key is string => Boolean(key));
 }
 
+export interface JiraVersion {
+  id: string;
+  name: string;
+  released: boolean;
+  archived: boolean;
+  releaseDate?: string;
+  description?: string;
+}
+
+/** Lists non-archived Jira Fix Versions for a project (unreleased first, then newest releaseDate). */
+export async function listProjectVersions(principal: Principal, projectKey: string): Promise<JiraVersion[]> {
+  const safeKey = projectKey.replace(/[^A-Z0-9_]/gi, '');
+  const raw = await call<Array<Partial<JiraVersion>>>(
+    'jira',
+    principal,
+    'List project versions',
+    route`/rest/api/3/project/${safeKey}/versions`,
+  );
+  return (Array.isArray(raw) ? raw : [])
+    .filter((v): v is Partial<JiraVersion> & { id: string; name: string } => typeof v.id === 'string' && typeof v.name === 'string' && !v.archived)
+    .map((v) => ({
+      id: v.id,
+      name: v.name,
+      released: Boolean(v.released),
+      archived: false,
+      ...(typeof v.releaseDate === 'string' ? { releaseDate: v.releaseDate } : {}),
+      ...(typeof v.description === 'string' ? { description: v.description } : {}),
+    }))
+    .sort((a, b) => Number(a.released) - Number(b.released) || (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '') || a.name.localeCompare(b.name));
+}
+
+/** Searches Jira work item keys assigned to a specific Fix Version inside a project. */
+export async function searchVersionIssueKeys(
+  principal: Principal,
+  projectKey: string,
+  versionName: string,
+  max = 15,
+): Promise<{ keys: string[]; truncated: boolean }> {
+  const safeProject = projectKey.replace(/[^A-Z0-9_]/gi, '');
+  const safeVersion = versionName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const jql = `project = "${safeProject}" AND fixVersion = "${safeVersion}" ORDER BY updated DESC`;
+  const result = await call<{ issues?: Array<{ key?: string }> }>(
+    'jira',
+    principal,
+    'Search version issues',
+    route`/rest/api/3/search/jql?jql=${jql}&maxResults=${String(max + 1)}&fields=summary`,
+  );
+  const all = (result.issues ?? []).map((issue) => issue.key).filter((key): key is string => Boolean(key));
+  return { keys: all.slice(0, max), truncated: all.length > max };
+}
+
 /**
  * Picks a valid non-subtask issue type for `projectKey` using Jira's createmeta
  * endpoint (covered by `read:jira-work`). Keeps demo seeding working on Scrum,

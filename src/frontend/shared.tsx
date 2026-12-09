@@ -4,7 +4,7 @@
  * the backend, so no server code ends up in the frontend bundle.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { invoke, showFlag } from '@forge/bridge';
+import { events, invoke, showFlag } from '@forge/bridge';
 import {
   Box,
   Button,
@@ -39,7 +39,51 @@ import type { Verdict } from '../core/context-engine';
 import type { Severity } from '../core/detectors';
 import { ROTATE_STEP, type StoredFinding } from '../core/findings';
 import { AUTOMATED_ACTORS, ERASED_ACCOUNT } from '../core/personal-data';
-import type { GateLifecycle } from '../core/project-summary';
+import { formatDurationCompact, type GateLifecycle } from '../core/project-summary';
+export { formatDurationCompact };
+
+export type IssueSyncSource = 'panel' | 'context';
+const ISSUE_SYNC_EVENT = 'shipgate:issue-updated';
+
+/** Notifies sibling ShipGate UI modules on the same Jira issue page to refresh in real time. */
+export function emitIssueUpdated(issueKey: string, source: IssueSyncSource): void {
+  try {
+    void events.emit(ISSUE_SYNC_EVENT, { issueKey, source });
+  } catch {
+    // Ignore when bridge event bus is unavailable.
+  }
+}
+
+/** Subscribes to live mutations from sibling ShipGate modules without echoing our own updates. */
+export function useIssueSync(selfSource: IssueSyncSource, onUpdate: () => void): void {
+  const callbackRef = useRef(onUpdate);
+  callbackRef.current = onUpdate;
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    try {
+      void events
+        .on(ISSUE_SYNC_EVENT, (payload?: { issueKey?: string; source?: IssueSyncSource }) => {
+          if (!active || payload?.source === selfSource) return;
+          callbackRef.current();
+        })
+        .then((sub) => {
+          if (!active) {
+            sub?.unsubscribe();
+          } else {
+            unsubscribe = () => sub?.unsubscribe();
+          }
+        })
+        .catch(() => undefined);
+    } catch {
+      // Ignore when bridge event bus is unavailable.
+    }
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [selfSource]);
+}
 import type { LocationKind } from '../core/secret-scanner';
 
 type ResolverResult<T> = { ok: true; data: T } | { ok: false; error?: string; message?: string };
@@ -219,7 +263,7 @@ export function LoadError({ message }: { message: string }) {
 export const MASKED_NOTE = 'Values are masked. ShipGate stores only keyed fingerprints and never shows or keeps a raw secret.';
 
 /** Kept in sync with DETECTORS.length (verified by unit tests so backend regexes are not bundled into UI Kit). */
-export const DETECTOR_COUNT = 48;
+export const DETECTOR_COUNT = 54;
 
 export const inputValue = (event: unknown) => String((event as { target?: { value?: unknown } })?.target?.value ?? '');
 

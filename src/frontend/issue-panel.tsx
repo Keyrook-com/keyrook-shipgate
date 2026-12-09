@@ -54,12 +54,14 @@ import {
   SeverityLozenge,
   VerdictLozenge,
   call,
+  emitIssueUpdated,
   flag,
   formatDate,
   inputValue,
   locationLabel,
   relativeTime,
   scopeLabel,
+  useIssueSync,
   useMutation,
   useResolverData,
   verdictLabel,
@@ -892,12 +894,16 @@ function IssuePanel() {
   const { data, error, loading, reload } = useResolverData<PanelState>('getIssueState');
   const { busy, run } = useMutation();
   const [attestation, setAttestation] = useState<ReleaseAttestation | null>(null);
+  useIssueSync('panel', () => void reload());
   if (!data) return loading ? <Loading label="Scanning this work item…" /> : <LoadError message={error ?? 'No data'} />;
 
   const openCount = data.findings.filter((f) => f.status === 'OPEN').length;
   const activeGates = data.gates.filter((g) => g.lifecycle === 'ACTIVE' && g.check.valid).length;
   const driftedGates = data.gates.filter((g) => g.lifecycle === 'ACTIVE' && !g.check.valid).length;
-  const refresh = () => void reload();
+  const refresh = () => {
+    emitIssueUpdated(data.issue.key, 'panel');
+    void reload();
+  };
 
   const exportAttestation = async () => {
     const result = await run('attest', () => call<ReleaseAttestation>('getIssueAttestation'));

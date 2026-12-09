@@ -105,6 +105,13 @@ describe('release attestation builder', () => {
       gates: { ACTIVE: 2, EXPIRED: 1, EXHAUSTED: 3, REVOKED: 0, pending: 1 },
       riskiestIssues: [],
       recentFindings: [],
+      sla: {
+        meanTimeToRotateMs: 14 * 60 * 1000,
+        rotatedSampleCount: 4,
+        overdueOpen: 1,
+        overdueBySeverity: { CRITICAL: 1, HIGH: 0, MEDIUM: 0 },
+        oldestOpenMs: 2 * 60 * 60 * 1000,
+      },
     };
     const event = appendAudit(null, { at: NOW, type: 'POLICY_UPDATED', actor: 'acc-lead', detail: { changes: 'autoCommentOnLeak off → on' } });
     const att = buildProjectAttestation({

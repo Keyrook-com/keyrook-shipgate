@@ -23,6 +23,13 @@ import {
   type PullRequestRef,
   type TwgStatus,
 } from '../core/context-parsers';
+import {
+  buildReleaseTrainAttestation,
+  parseReleaseMacroTarget,
+  summarizeReleaseTrain,
+  type ReleaseTrainItem,
+  type ReleaseTrainReport,
+} from '../core/release-train';
 import { remediationFor } from '../core/detectors';
 import { locationRef, markDismissed, markRotated, mergeFindings, openFindings, type StoredFinding } from '../core/findings';
 import {
@@ -1184,6 +1191,47 @@ export async function sanitizeDraft(textInput: unknown, caller: Caller, projectK
   return sanitizeDraftText(textInput, { allowlist });
 }
 
+export interface PolicySimulationResult {
+  wouldBlock: boolean;
+  blockingCount: number;
+  totalFindings: number;
+  ignoredByAllowlist: number;
+  sanitizedText: string;
+  findings: SanitizeResult['findings'];
+}
+
+/**
+ * Pure in-memory dry-run simulator for unsaved project policy settings.
+ * Lets security leads verify `Safe literal allowlist` and `Block on Medium`
+ * toggles against a sample snippet before clicking Save. Stores nothing.
+ */
+export async function simulatePolicyDraft(input: unknown, caller: Caller): Promise<PolicySimulationResult> {
+  requireUser(caller);
+  const body = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
+  if (typeof body.text !== 'string' || !body.text.trim()) {
+    throw new ShipGateError('INVALID_INPUT', 'Paste a sample snippet to test against the draft policy');
+  }
+  const blockOnMedium = Boolean(body.blockOnMediumSecrets);
+  const rawAllowlist = Array.isArray(body.allowlist) ? body.allowlist.filter((x): x is string => typeof x === 'string') : [];
+  const allowlist = rawAllowlist
+    .map((e) => e.trim())
+    .filter((e) => e.length >= 4 && e.length <= 48)
+    .slice(0, 10);
+
+  const baseline = sanitizeDraftText(body.text);
+  const withAllowlist = sanitizeDraftText(body.text, { allowlist });
+  const blockingSeverities = blockOnMedium ? new Set(['CRITICAL', 'HIGH', 'MEDIUM']) : new Set(['CRITICAL', 'HIGH']);
+  const blockingCount = withAllowlist.findings.filter((f) => blockingSeverities.has(f.severity)).length;
+  return {
+    wouldBlock: blockingCount > 0,
+    blockingCount,
+    totalFindings: withAllowlist.findingsCount,
+    ignoredByAllowlist: Math.max(0, baseline.findingsCount - withAllowlist.findingsCount),
+    sanitizedText: withAllowlist.sanitizedText,
+    findings: withAllowlist.findings,
+  };
+}
+
 /** Generates a synthetic leaky log snippet for trying the pre-paste sanitizer without real credentials. */
 export async function sampleSanitizeDraft(caller: Caller): Promise<{ sample: string }> {
   requireUser(caller);
@@ -1236,12 +1284,118 @@ export async function listAccessibleProjects(caller: Caller): Promise<Array<{ ke
   return projects.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Live release readiness (work item) or security hygiene (project) card payload for the Confluence native macro. */
+/** Lists non-archived Jira Fix Versions for a project (unreleased first). */
+export async function listProjectReleases(projectKeyInput: string, caller: Caller): Promise<atl.JiraVersion[]> {
+  requireUser(caller);
+  const projectKey = requireProjectKey(projectKeyInput);
+  return atl.listProjectVersions('user', projectKey).catch(() => []);
+}
+
+export interface ReleaseTrainEvaluation {
+  report: ReleaseTrainReport;
+  attestation: ReleaseAttestation;
+  auditChainOk: boolean;
+  auditCount: number;
+  auditHeadHash: string | null;
+}
+
+const MAX_RELEASE_ISSUES = 15;
+const RELEASE_BATCH_SIZE = 5;
+
+/**
+ * Evaluates every Jira work item in a Fix Version (Release Train) and its linked
+ * Confluence runbooks to produce a single fail-closed Go / No-Go release verdict.
+ */
+export async function evaluateReleaseVersion(
+  input: { projectKey?: unknown; versionName?: unknown },
+  caller: Caller,
+  now = Date.now(),
+): Promise<ReleaseTrainEvaluation> {
+  requireUser(caller);
+  const rawProject = typeof input.projectKey === 'string' ? input.projectKey.trim().toUpperCase() : '';
+  const projectKey = requireProjectKey(rawProject);
+  const versions = await atl.listProjectVersions('user', projectKey).catch(() => []);
+
+  let versionName = typeof input.versionName === 'string' ? input.versionName.trim() : '';
+  let matchedVersion: atl.JiraVersion | undefined;
+  if (versionName) {
+    matchedVersion = versions.find((v) => v.name.toLowerCase() === versionName.toLowerCase());
+    if (matchedVersion) versionName = matchedVersion.name;
+  } else {
+    matchedVersion = versions.find((v) => !v.released) ?? versions[0];
+    versionName = matchedVersion?.name ?? '';
+  }
+
+  if (!versionName) {
+    throw new ShipGateError('INVALID_INPUT', `Specify a Fix Version name or create a Release version in Jira project ${projectKey}`);
+  }
+
+  const { keys, truncated } = await atl.searchVersionIssueKeys('user', projectKey, versionName, MAX_RELEASE_ISSUES);
+  const items: ReleaseTrainItem[] = [];
+
+  for (let i = 0; i < keys.length; i += RELEASE_BATCH_SIZE) {
+    const chunk = keys.slice(i, i + RELEASE_BATCH_SIZE);
+    const settled = await Promise.all(
+      chunk.map(async (key): Promise<ReleaseTrainItem | null> => {
+        try {
+          const ev = await evaluate(key, caller, now);
+          const open = openFindings(ev.findings);
+          const blockingSevs = toShipPolicy(ev.policy).blockingSeverities;
+          const activeValid = ev.gates.filter((g) => g.lifecycle === 'ACTIVE' && g.check.valid).length;
+          const drifted = ev.gates.filter((g) => g.lifecycle === 'ACTIVE' && !g.check.valid).length;
+          return {
+            issueKey: ev.issue.key,
+            summary: ev.issue.summary,
+            status: ev.issue.status,
+            verdict: ev.assessment.verdict,
+            score: ev.assessment.score,
+            openSecrets: open.length,
+            blockingSecrets: open.filter((f) => blockingSevs.includes(f.severity)).length,
+            unresolvedBlockers: ev.assessment.counts.unresolvedBlockers,
+            activeGates: activeValid,
+            driftedGates: drifted,
+            pendingGates: ev.pending.length,
+            reasons: ev.assessment.reasons,
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    for (const item of settled) if (item) items.push(item);
+  }
+
+  const report = summarizeReleaseTrain({
+    projectKey,
+    versionName,
+    ...(matchedVersion?.id ? { versionId: matchedVersion.id } : {}),
+    released: matchedVersion?.released ?? false,
+    ...(matchedVersion?.releaseDate ? { releaseDate: matchedVersion.releaseDate } : {}),
+    items,
+    truncated,
+    evaluatedAt: now,
+  });
+
+  const audit = await store.listAudit(projectKey, 100);
+  const auditChain = verifyAuditChain([...audit].reverse());
+  const auditHeadHash = audit[0]?.hash ?? null;
+  const attestation = buildReleaseTrainAttestation({ report, auditChain, auditHeadHash });
+
+  return {
+    report,
+    attestation,
+    auditChainOk: auditChain.ok,
+    auditCount: audit.length,
+    auditHeadHash: auditHeadHash ? auditHeadHash.slice(0, 12) : null,
+  };
+}
+
+/** Live release readiness (work item), release train (PROJECT@version), or security hygiene (project) card payload for the Confluence native macro. */
 export async function confluenceMacroState(targetInput: unknown, caller: Caller, now = Date.now()) {
   requireUser(caller);
-  const raw = typeof targetInput === 'string' ? targetInput.trim().toUpperCase() : '';
-  if (isIssueKey(raw)) {
-    const evaluation = await evaluate(raw, caller, now);
+  const target = parseReleaseMacroTarget(targetInput);
+  if (target?.mode === 'issue') {
+    const evaluation = await evaluate(target.issueKey, caller, now);
     const audit = await store.listAudit(evaluation.issue.projectKey, 100);
     const auditChain = verifyAuditChain([...audit].reverse());
     const open = openFindings(evaluation.findings);
@@ -1281,8 +1435,29 @@ export async function confluenceMacroState(targetInput: unknown, caller: Caller,
       evaluatedAt: evaluation.evaluatedAt,
     };
   }
-  if (PROJECT_KEY.test(raw)) {
-    const overview = await projectOverview(raw, caller, now);
+  if (target?.mode === 'release') {
+    const train = await evaluateReleaseVersion({ projectKey: target.projectKey, versionName: target.versionName }, caller, now);
+    return {
+      mode: 'release' as const,
+      projectKey: train.report.projectKey,
+      versionName: train.report.versionName,
+      released: train.report.released,
+      ...(train.report.releaseDate ? { releaseDate: train.report.releaseDate } : {}),
+      verdict: train.report.verdict,
+      readinessScore: train.report.readinessScore,
+      totalIssues: train.report.totalIssues,
+      truncated: train.report.truncated,
+      counts: train.report.counts,
+      blockingReasons: train.report.blockingReasons,
+      items: train.report.items.slice(0, 8),
+      auditChainOk: train.auditChainOk,
+      auditCount: train.auditCount,
+      auditHeadHash: train.auditHeadHash,
+      evaluatedAt: train.report.evaluatedAt,
+    };
+  }
+  if (target?.mode === 'project') {
+    const overview = await projectOverview(target.projectKey, caller, now);
     return {
       mode: 'project' as const,
       projectKey: overview.summary.projectKey,
@@ -1292,6 +1467,7 @@ export async function confluenceMacroState(targetInput: unknown, caller: Caller,
       openFindings: overview.summary.openFindings,
       rotatedFindings: overview.summary.rotatedFindings,
       dismissedFindings: overview.summary.dismissedFindings,
+      sla: overview.summary.sla,
       gates: overview.summary.gates,
       auditChainOk: overview.auditChain.ok,
       auditCount: overview.audit.length,
@@ -1300,7 +1476,7 @@ export async function confluenceMacroState(targetInput: unknown, caller: Caller,
       evaluatedAt: now,
     };
   }
-  throw new ShipGateError('INVALID_INPUT', 'Enter a Jira work item key (like PLAT-33510) or project key (like PLAT)');
+  throw new ShipGateError('INVALID_INPUT', 'Enter a Jira work item (PLAT-33510), release version (PLAT@v2.4.0), or project key (PLAT)');
 }
 
 /** Fast dynamic Confluence byline label driven by stored scan findings (no extra Confluence API call). */
@@ -1337,6 +1513,7 @@ export async function dashboardGadgetSummary(projectKeyInput: unknown, caller: C
     issuesWithOpenFindings: overview.summary.issuesWithOpenFindings,
     openFindings: overview.summary.openFindings,
     rotatedFindings: overview.summary.rotatedFindings,
+    sla: overview.summary.sla,
     gates: overview.summary.gates,
     auditChainOk: overview.auditChain.ok,
     auditCount: overview.audit.length,

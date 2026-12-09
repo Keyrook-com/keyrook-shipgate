@@ -4,7 +4,7 @@
 
 [![Runs on Atlassian](https://img.shields.io/badge/Runs%20on%20Atlassian-Eligible-0052CC?style=flat-square)](PRIVACY.md)
 [![MCP & Rovo Tools](https://img.shields.io/badge/Atlassian%20MCP%20%26%20Rovo-9%20Tools-6554C0?style=flat-square)](#connect-a-coding-agent-over-mcp)
-[![Tests](https://img.shields.io/badge/Vitest-252%20Passing-00875A?style=flat-square)](#develop-and-test)
+[![Tests](https://img.shields.io/badge/Vitest-270%20Passing-00875A?style=flat-square)](#develop-and-test)
 [![Zero Raw Secrets](https://img.shields.io/badge/Storage-Zero%20Raw%20Secrets-DE350B?style=flat-square)](#security-model)
 [![License: MIT](https://img.shields.io/badge/License-MIT-172B4D?style=flat-square)](LICENSE)
 
@@ -48,7 +48,7 @@ ShipGate puts a gate where that context lives:
 
 ### Secret firewall and pre-paste sanitizer
 
-- **48 credential detectors:** AWS, GitHub (classic, fine-grained, OAuth, App), GitLab, OpenAI, Anthropic, xAI, Groq, Perplexity, Stripe (live, test, and webhook secrets), Slack, Discord, Cloudflare, Atlassian, Bitbucket, Google, npm, PyPI, SendGrid, Twilio, Hugging Face, Azure Storage, DigitalOcean, Shopify, Linear, Supabase, HashiCorp Vault, Grafana Cloud, Postman, Datadog, Vercel, Sentry, Resend, Telegram, HTTP `Authorization: Basic` / `Bearer` headers, `curl -u` credentials, private keys, JWTs, database connection strings with passwords, and secret-looking values assigned to credential variables.
+- **54 credential detectors (including encoded payloads):** AWS (access keys, secret keys, SigV4 presigned URLs), GitHub (classic, fine-grained, OAuth, App), GitLab, OpenAI, Anthropic, xAI, Groq, Perplexity, Stripe (live, test, and webhook secrets), Slack, Discord, Cloudflare, Atlassian, Bitbucket, Google (API key, OAuth secret, GCP service account JSON), npm, PyPI, SendGrid, Twilio, Hugging Face, Azure (Storage account key, SAS token URLs), DigitalOcean, Shopify, Linear, Supabase, HashiCorp Vault, Grafana Cloud, Postman, Datadog, Vercel, Sentry, Resend, Telegram, base64 Kubernetes Secret YAML `data:` blocks, base64 Docker `config.json` auth entries, URL query-string secrets, HTTP `Authorization: Basic` / `Bearer` headers, `curl -u` credentials, private keys, JWTs, database connection strings with passwords, and secret-looking values assigned to credential variables.
 - **Automatic scanning & auto-cleanup:** runs on Jira issue create, update, and comment events, plus Confluence page create and update events. Any work item with an open blocking finding gets the label `shipgate-secret-alert`, and ShipGate automatically removes the label once all blocking secrets are rotated or dismissed.
 - **Zero raw secrets at rest:** stores only **keyed HMAC fingerprints and masked previews** (`ghp_****2O4o`). A raw secret is never stored, logged, written to issue properties, or returned, not even to admins.
 - **Rotation-aware, bulk rotation & false-positive lifecycle:** deleting a value from Jira text does not un-leak it. A finding closes only when someone marks it **rotated** (individually or via **Mark all rotated**) or **dismisses it as a false positive** with a mandatory audited reason (high and critical Jira findings require a project admin to dismiss).
@@ -126,14 +126,14 @@ Click **Export attestation** on a work item, **Export compliance report** in the
 | Jira Dashboards | `jira:dashboardGadget` | **ShipGate: Secret & Release Hygiene** gadget with project selector, live hygiene score, open secrets by severity, active/pending gates, top 3 riskiest items, audit chain verification badge, and JQL links. |
 | Jira JQL search | `jira:entityProperty` | Zero-secret issue property (`shipgate-readiness`) indexed into JQL: `shipgateVerdict`, `shipgateScore`, `shipgateOpenSecrets`, `shipgateActiveGates`. |
 | Jira workflow transitions | `jira:workflowValidator` | Two native transition validators (**ShipGate: Block Exposed Secrets** across Jira + linked Confluence pages, and **ShipGate: Require Ship Ready & Approved Gate**) enforcing policy inside Jira workflows, fail-closed. |
-| Jira Automation | `automation:actionProvider` | Four native Jira Automation actions (`ShipGate: Evaluate release readiness`, `ShipGate: Scan for leaked secrets`, `ShipGate: Sanitize text before posting`, `ShipGate: Export release attestation`) with an interactive UI Kit 2 config form and typed Smart Values (`{{fetchedShipgateReadiness.*}}`, `{{fetchedShipgateSanitized.*}}`). |
+| Jira Automation | `automation:actionProvider` | Five native Jira Automation actions (`ShipGate: Evaluate release readiness`, `ShipGate: Evaluate release version`, `ShipGate: Scan for leaked secrets`, `ShipGate: Sanitize text before posting`, `ShipGate: Export release attestation`) with an interactive UI Kit 2 config form and typed Smart Values (`{{fetchedShipgateReadiness.*}}`, `{{fetchedShipgateRelease.*}}`, `{{fetchedShipgateSanitized.*}}`). |
 | Confluence page (byline) | `confluence:contentBylineItem` + `dynamicProperties` | Dynamic page header badge (`ShipGate: N secrets` or `ShipGate: Clean`) plus popup with **Mark rotated**, **Dismiss**, rotation steps, and an inline **Sanitize draft** tab. |
-| Confluence page (macro) | `macro` (`render: native`, `config: true`) | Dual-mode **ShipGate: Release Readiness** macro embedded inside Confluence runbooks, release notes, or space homepages: pass a work item key (`PLAT-33510`) for a live release readiness card or a project key (`PLAT`) for a live project hygiene dashboard. |
-| Rovo | `rovo:agent` **ShipGate Guardian** + `rovo:skill` **shipgate-preflight** + 9 `action`s | "Is this work item safe to ship right now?" The agent evaluates live context, scrubs drafts, exports attestations, requests gates, and never approves one. |
-| Any MCP client | `rovo:mcp` | All 9 tools over Atlassian MCP for Claude Code, Cursor, VS Code/Copilot, Kiro, and other coding agents (ready-to-use configs in [`examples/mcp/`](examples/mcp/)). |
+| Confluence page (macro) | `macro` (`render: native`, `config: true`) | Tri-mode **ShipGate: Release Readiness** macro embedded inside Confluence runbooks, release notes, or space homepages: pass a work item key (`PLAT-33510`), a Fix Version release train (`PLAT@v2.4.0`), or a project key (`PLAT`). |
+| Rovo | `rovo:agent` **ShipGate Guardian** + `rovo:skill` **shipgate-preflight** + 10 `action`s | "Is this work item or Fix Version release safe to ship right now?" The agent evaluates live context, scrubs drafts, exports attestations, requests gates, and never approves one. |
+| Any MCP client | `rovo:mcp` | All 10 tools over Atlassian MCP for Claude Code, Cursor, VS Code/Copilot, Kiro, and other coding agents (ready-to-use configs in [`examples/mcp/`](examples/mcp/)). |
 | Coding agents & CI | [`skills/shipgate-preflight/SKILL.md`](skills/shipgate-preflight/SKILL.md) + [`examples/mcp/`](examples/mcp/) + [`tools/inspect-receipt.mjs`](tools/inspect-receipt.mjs) | Open-source MIT agent skill for release preflight, copy-paste MCP client configs, zero-dependency CI receipt inspector, and GitHub Actions / Bitbucket Pipelines templates. |
 
-The nine Rovo and MCP tools are: `evaluate-release-readiness`, `scan-issue-and-docs`, `request-release-gate`, `verify-release-gate`, `consume-release-gate`, `revoke-release-gate`, `review-project-release-hygiene`, `sanitize-before-post`, and `export-release-attestation`.
+The ten Rovo and MCP tools are: `evaluate-release-readiness`, `evaluate-release-version`, `scan-issue-and-docs`, `request-release-gate`, `verify-release-gate`, `consume-release-gate`, `revoke-release-gate`, `review-project-release-hygiene`, `sanitize-before-post`, and `export-release-attestation`.
 
 ![MCP setup tab alongside live Rovo ShipGate Guardian agent](docs/images/rovo-mcp.png)
 
@@ -171,7 +171,7 @@ ShipGate needs Jira and works with Confluence. It is one installation that cover
 
 Tool names can carry an environment suffix, for example `evaluate-release-readiness_development` in a development install. The skill refers to tools by their base names.
 
-The project page's **MCP & agents** tab shows the same setup with copy-ready commands and all nine tools with what each one is allowed to do. Approval is deliberately not among them.
+The project page's **MCP & agents** tab shows the same setup with copy-ready commands and all ten tools with what each one is allowed to do. Approval is deliberately not among them.
 
 ## How it works
 
@@ -196,7 +196,7 @@ flowchart LR
 
 | Path | Responsibility |
 |---|---|
-| `src/core/` | Pure, fully tested engines: secret scanner and 48 detectors with remediation & literal allowlist, pre-paste sanitizer, Ship Confidence, project policy, gate engine (HMAC claims, receipts, verdicts, check steps), release attestation & CSV audit builder, audit hash chain, personal data erasure, text extraction (ADF and storage format). |
+| `src/core/` | Pure, fully tested engines: secret scanner and 54 detectors (including base64 K8s/Docker payload inspection) with remediation & literal allowlist, pre-paste sanitizer, Ship Confidence, Release Train (Fix Version) aggregator, rotation MTTR/SLA summary, project policy, gate engine (HMAC claims, receipts, verdicts, check steps), release attestation & CSV audit builder, audit hash chain, personal data erasure, text extraction (ADF and storage format). |
 | `src/services/` | Forge adapters: Jira (including JQL entity properties and project search), Confluence, Teamwork Graph calls, KVS storage, and the orchestration use cases that combine them. |
 | `src/actions/`, `src/resolvers/`, `src/triggers/`, `src/validators/` | Entry points for the 9 Rovo/MCP/Automation actions, UI Kit resolvers, product events, dynamic Confluence byline properties, and Jira workflow validators. |
 | `src/frontend/` | UI Kit 2 (`render: native`) surfaces: Jira issue panel, Jira right-sidebar issue context, Jira project page, Jira dashboard gadget, Jira Automation action config form, Confluence page byline, and dual-mode Confluence Release Readiness macro. |
@@ -222,7 +222,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs the typecheck and the tests (252 tests across 20 test suites).
+`npm run check` runs the typecheck and the tests (270 tests across 21 test suites).
 
 ```bash
 forge lint

@@ -5,8 +5,8 @@ compatibility: Needs the Keyrook ShipGate Forge app installed on the Jira site, 
 license: MIT
 metadata:
   product: keyrook-shipgate
-  version: "0.4.0"
-allowed-tools: evaluate-release-readiness scan-issue-and-docs request-release-gate verify-release-gate consume-release-gate revoke-release-gate review-project-release-hygiene sanitize-before-post export-release-attestation
+  version: "0.5.0"
+allowed-tools: evaluate-release-readiness evaluate-release-version scan-issue-and-docs request-release-gate verify-release-gate consume-release-gate revoke-release-gate review-project-release-hygiene sanitize-before-post export-release-attestation
 ---
 
 # ShipGate preflight
@@ -48,7 +48,9 @@ Use `scan-issue-and-docs` to rescan a work item (pass `issueKey`) or a single Co
 
 Use `review-project-release-hygiene` (pass `projectKey`) to inspect a project's overall secret hygiene score, riskiest work items, active and pending release gates, and recent tamper-evident audit events before a batch release.
 
-Use `sanitize-before-post` before posting any build log, stack trace, terminal snippet, or `.env` excerpt into a Jira comment, Jira description, or Confluence page. It scrubs all 48 credential patterns to `[REDACTED:<RULE>]` in memory without storing anything.
+Use `evaluate-release-version` (pass `projectKey` and optional `versionName`, e.g. `v2.4.0`) to evaluate an entire Jira Fix Version release train and obtain a fail-closed `GO` / `NO_GO_SECRETS` / `NO_GO_DEPENDENCY` / `NEEDS_SIGNOFF` verdict plus a Release Notes compliance packet.
+
+Use `sanitize-before-post` before posting any build log, stack trace, terminal snippet, or `.env` excerpt into a Jira comment, Jira description, or Confluence page. It scrubs all 54 credential patterns (including base64 Kubernetes Secret YAML and Docker auth config) to `[REDACTED:<RULE>]` in memory without storing anything.
 
 ## Kill switch
 

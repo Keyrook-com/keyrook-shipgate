@@ -169,3 +169,37 @@ export const exportReleaseAttestation = (payload: ActionPayload, context: unknow
     const att = await shipgate.issueAttestation(issueKey, who);
     return { ok: true, scope: 'issue' as const, issueKey: String(issueKey ?? ''), ...att };
   });
+
+export const evaluateReleaseVersion = (payload: ActionPayload, context: unknown) =>
+  run(async () => {
+    const fromInput = typeof payload?.projectKey === 'string' ? payload.projectKey.trim().toUpperCase() : '';
+    const fromIssue = typeof payload?.context?.jira?.issueKey === 'string' ? payload.context.jira.issueKey.replace(/-\d+$/, '') : '';
+    const result = await shipgate.evaluateReleaseVersion(
+      { projectKey: fromInput || fromIssue, versionName: payload?.versionName },
+      caller(payload, context),
+    );
+    const { report } = result;
+    return {
+      ok: true,
+      projectKey: report.projectKey,
+      versionName: report.versionName,
+      verdict: report.verdict,
+      readinessScore: report.readinessScore,
+      totalIssues: report.totalIssues,
+      shipReadyIssues: report.counts.shipReady,
+      openSecrets: report.counts.openSecrets,
+      blockingSecrets: report.counts.blockingSecrets,
+      activeGates: report.counts.activeGates,
+      driftedGates: report.counts.driftedGates,
+      blockingReasons: report.blockingReasons,
+      nextSteps: report.nextSteps,
+      items: report.items.map((i) => ({
+        issueKey: i.issueKey,
+        verdict: i.verdict,
+        score: i.score,
+        openSecrets: i.openSecrets,
+        activeGates: i.activeGates,
+      })),
+      attestationMarkdown: result.attestation.markdown,
+    };
+  });

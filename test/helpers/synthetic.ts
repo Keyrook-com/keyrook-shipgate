@@ -99,6 +99,12 @@ export function buildSamples(seed = 2026): Sample[] {
     ['telegram-bot-token', `${r(9, DIGITS)}:AA${r(33, URLSAFE)}`, (s) => `TELEGRAM_BOT_TOKEN=${s}`],
     ['http-basic-auth', Buffer.from(`deploy:K9${r(14)}!`, 'utf8').toString('base64'), (s) => `curl -H "Authorization: Basic ${s}" https://api.acme.internal/v1`],
     ['curl-basic-auth', `P9${r(14)}!`, (s) => `curl -u deploy:${s} https://api.acme.internal/deploy`],
+    ['gcp-service-account-key', r(40, HEX), (s) => `{"type": "service_account", "project_id": "shipgate-prod", "private_key_id": "${s}"}`],
+    ['azure-sas-token', r(43, URLSAFE), (s) => `https://shipgate.blob.core.windows.net/releases?sv=2022-11-02&ss=b&srt=o&sp=r&sig=${s}`],
+    ['aws-presigned-url', r(64, HEX), (s) => `https://releases.s3.amazonaws.com/v2.tgz?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=${s}`],
+    ['docker-config-auth', Buffer.from(`registry_bot:K9${r(14)}!`, 'utf8').toString('base64'), (s) => `{"auths":{"ghcr.io":{"auth":"${s}"}}}`],
+    ['kubernetes-secret-yaml', Buffer.from(`ghp_${r(36)}`, 'utf8').toString('base64'), (s) => `apiVersion: v1\nkind: Secret\ndata:\n  github_token: ${s}\n`],
+    ['url-query-secret', `q9_${r(24)}`, (s) => `https://api.acme.internal/v2/export?api_key=${s}&format=json`],
     ['http-bearer-token', `tok_${r(32)}`, (s) => `curl -H "Authorization: Bearer ${s}" https://api.acme.internal/v1`],
     ['generic-secret-assignment', `Q7${r(18)}`, (s) => `SERVICE_PASSWORD=${s}`],
   ];

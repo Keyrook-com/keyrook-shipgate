@@ -19,7 +19,7 @@ import ForgeReconciler, {
   useForm,
   useProductContext,
 } from '@forge/react';
-import { Loading, inputValue } from './shared';
+import { DETECTOR_COUNT, Loading, inputValue } from './shared';
 
 type FieldError = string | { message?: string } | undefined;
 
@@ -42,11 +42,22 @@ interface AutomationContext {
   extension?: AutomationExtension;
 }
 
-type ActionKey = 'evaluate-release-readiness' | 'scan-issue-and-docs' | 'sanitize-before-post' | 'export-release-attestation';
+type ActionKey =
+  | 'evaluate-release-readiness'
+  | 'evaluate-release-version'
+  | 'scan-issue-and-docs'
+  | 'sanitize-before-post'
+  | 'export-release-attestation';
 
 function defaultsFor(moduleKey: string, saved: Record<string, string | undefined>): Record<string, string> {
   if (moduleKey === 'sanitize-before-post') {
     return { text: saved.text ?? '{{comment.body}}' };
+  }
+  if (moduleKey === 'evaluate-release-version') {
+    return {
+      projectKey: saved.projectKey ?? '{{issue.project.key}}',
+      ...(saved.versionName ? { versionName: saved.versionName } : {}),
+    };
   }
   if (moduleKey === 'scan-issue-and-docs') {
     return {
@@ -127,10 +138,29 @@ function AutomationForm({ moduleKey, extension }: { moduleKey: ActionKey; extens
             />
             {errorText(invalidInputs.text) ? <ErrorMessage>{errorText(invalidInputs.text)}</ErrorMessage> : null}
             <HelperMessage>
-              Scrubs all 42 credential patterns in memory without storing raw secrets. Downstream smart values:{' '}
+              {`Scrubs all ${DETECTOR_COUNT} credential patterns in memory without storing raw secrets. Downstream smart values: `}
               {'{{fetchedShipgateSanitized.safeToPost}}'}, {'{{fetchedShipgateSanitized.sanitizedText}}'}.
             </HelperMessage>
           </Stack>
+        ) : moduleKey === 'evaluate-release-version' ? (
+          <>
+            <Stack space="space.075">
+              <Label labelFor={getFieldId('projectKey')}>Project key (supports Jira smart values)</Label>
+              <Textfield {...bindField('projectKey')} placeholder="{{issue.project.key}}" />
+              {errorText(invalidInputs.projectKey) ? <ErrorMessage>{errorText(invalidInputs.projectKey)}</ErrorMessage> : null}
+            </Stack>
+            <Stack space="space.075">
+              <Label labelFor={getFieldId('versionName')}>Fix Version name (optional; defaults to next unreleased version)</Label>
+              <Textfield {...bindField('versionName')} placeholder="{{version.name}} or v2.4.0" />
+              {errorText(invalidInputs.versionName) ? <ErrorMessage>{errorText(invalidInputs.versionName)}</ErrorMessage> : null}
+              <Text size="small" color="color.text.subtlest">
+                Outputs smart values: <Code>{'{{fetchedShipgateRelease.verdict}}'}</Code>,{' '}
+                <Code>{'{{fetchedShipgateRelease.readinessScore}}'}</Code>,{' '}
+                <Code>{'{{fetchedShipgateRelease.openSecrets}}'}</Code>,{' '}
+                <Code>{'{{fetchedShipgateRelease.shipReadyIssues}}'}</Code>.
+              </Text>
+            </Stack>
+          </>
         ) : (
           <Stack space="space.075">
             <Label labelFor={getFieldId('issueKey')}>Work item key (supports Jira smart values)</Label>

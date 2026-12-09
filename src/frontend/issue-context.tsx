@@ -6,13 +6,19 @@
 import React from 'react';
 import ForgeReconciler, { Button, Heading, Inline, Lozenge, ProgressBar, Stack, Text } from '@forge/react';
 import type { issueContextSummary } from '../services/shipgate';
-import { LoadError, Loading, VerdictLozenge, relativeTime, useResolverData } from './shared';
+import { LoadError, Loading, VerdictLozenge, emitIssueUpdated, relativeTime, useIssueSync, useResolverData } from './shared';
 
 type ContextSummary = Awaited<ReturnType<typeof issueContextSummary>>;
 
 function IssueContext() {
   const { data, error, loading, reload } = useResolverData<ContextSummary>('getIssueContext');
+  useIssueSync('context', () => void reload());
   if (!data) return loading ? <Loading label="Checking release readiness…" /> : <LoadError message={error ?? 'No data'} />;
+
+  const rescan = () => {
+    emitIssueUpdated(data.issueKey, 'context');
+    void reload();
+  };
 
   return (
     <Stack space="space.150">
@@ -60,7 +66,7 @@ function IssueContext() {
         <Text size="small" color="color.text.subtlest">
           {`Checked ${relativeTime(data.evaluatedAt)}`}
         </Text>
-        <Button appearance="subtle" spacing="compact" iconBefore="refresh" isDisabled={loading} onClick={() => void reload()}>
+        <Button appearance="subtle" spacing="compact" iconBefore="refresh" isDisabled={loading} onClick={rescan}>
           {loading ? 'Scanning…' : 'Rescan'}
         </Button>
       </Inline>

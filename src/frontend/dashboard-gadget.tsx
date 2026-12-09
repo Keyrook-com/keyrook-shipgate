@@ -26,7 +26,7 @@ import ForgeReconciler, {
   xcss,
 } from '@forge/react';
 import type { dashboardGadgetSummary } from '../services/shipgate';
-import { LoadError, Loading, call, inputValue, messageOf } from './shared';
+import { LoadError, Loading, call, formatDurationCompact, inputValue, messageOf } from './shared';
 
 type GadgetSummary = Awaited<ReturnType<typeof dashboardGadgetSummary>>;
 type ProjectOption = { label: string; value: string };
@@ -223,7 +223,13 @@ function GadgetView({ projectKey }: { projectKey: string }) {
               <Lozenge appearance="removed" isBold>{`${data.openFindings.CRITICAL} critical`}</Lozenge>
               <Lozenge appearance="removed">{`${data.openFindings.HIGH} high`}</Lozenge>
               <Lozenge appearance="moved">{`${data.openFindings.MEDIUM} med`}</Lozenge>
+              {data.sla.overdueOpen > 0 ? (
+                <Lozenge appearance="removed" isBold>{`${data.sla.overdueOpen} SLA overdue`}</Lozenge>
+              ) : null}
             </Inline>
+            <Text size="small" color="color.text.subtlest">
+              {`Rotation MTTR: ${formatDurationCompact(data.sla.meanTimeToRotateMs)}`}
+            </Text>
           </Stack>
         </Box>
 
