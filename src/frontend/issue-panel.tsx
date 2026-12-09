@@ -690,7 +690,7 @@ function ContextTab({ state }: { state: PanelState }) {
           <Inline space="space.075" shouldWrap>
             <Lozenge appearance="inprogress">{`Jira REST · ${state.issue.key}`}</Lozenge>
             <Lozenge appearance={state.docs.length > 0 ? 'success' : 'default'}>
-              {`Confluence · ${state.docs.length} runbook${state.docs.length === 1 ? '' : 's'}${twgDocs > 0 ? ` (${twgDocs} TWG-owned)` : ''}`}
+              {`Confluence · ${state.docs.length} doc${state.docs.length === 1 ? '' : 's'}${twgDocs > 0 ? ' (TWG)' : ''}`}
             </Lozenge>
             <Lozenge appearance={state.pullRequests.length > 0 ? 'success' : 'default'}>
               {`TWG Pull requests · ${state.pullRequests.length}`}

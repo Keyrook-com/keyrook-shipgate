@@ -59,7 +59,7 @@ define('getIssueState', (payload, context) => shipgate.issuePanelState(issueKeyI
 define('getIssueContext', (_payload, context) => shipgate.issueContextSummary(issueKeyOf(context), caller(context)));
 define('requestGate', (payload, context) =>
   shipgate.requestGate(
-    { issueKey: issueKeyOf(context), scope: payload.scope, ttlMinutes: payload.ttlMinutes, maxUses: payload.maxUses },
+    { issueKey: issueKeyInView(payload, context), scope: payload.scope, ttlMinutes: payload.ttlMinutes, maxUses: payload.maxUses },
     caller(context),
   ),
 );

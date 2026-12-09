@@ -1425,7 +1425,7 @@ export async function evaluateReleaseVersion(
     released: matchedVersion?.released ?? false,
     ...(matchedVersion?.releaseDate ? { releaseDate: matchedVersion.releaseDate } : {}),
     items,
-    truncated,
+    truncated: truncated || items.length < keys.length,
     evaluatedAt: now,
   });
 

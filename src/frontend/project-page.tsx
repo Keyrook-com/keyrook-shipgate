@@ -56,6 +56,7 @@ import {
   Person,
   ReasonModal,
   RotationSteps,
+  SCOPE_OPTIONS,
   SeverityLozenge,
   VerdictLozenge,
   call,
@@ -709,7 +710,232 @@ function releaseVerdictTitle(verdict: ReleaseTrainEvaluation['report']['verdict'
   return 'NO-GO: leaked secrets in release train';
 }
 
-function ReleasesTab({ projectKey, onEvaluated }: { projectKey: string; onEvaluated: () => void }) {
+function InspectReleaseItemModal({
+  item,
+  canApprove,
+  policy,
+  onChanged,
+  onClose,
+}: {
+  item: ReleaseTrainEvaluation['report']['items'][number];
+  canApprove: boolean;
+  policy: ProjectPolicy;
+  onChanged: () => void;
+  onClose: () => void;
+}) {
+  const { busy, run } = useMutation();
+  const [state, setState] = useState<IssueInspectState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<{ gateId: string; scope: string; receipt: string } | null>(null);
+  const [scope, setScope] = useState<(typeof SCOPE_OPTIONS)[number]>(SCOPE_OPTIONS[1] ?? SCOPE_OPTIONS[0]!);
+  const [ttl, setTtl] = useState(String(policy.defaultTtlMinutes));
+  const [uses, setUses] = useState(String(policy.defaultMaxUses));
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await call<IssueInspectState>('getIssueState', { issueKey: item.issueKey });
+        if (alive) setState(res);
+      } catch (e) {
+        if (alive) setError(messageOf(e));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [item.issueKey]);
+
+  const effectiveCanApprove = state ? state.canApprove : canApprove;
+  const blocked = state ? state.assessment.verdict === 'BLOCKED_SECRETS' || state.assessment.verdict === 'BLOCKED_DEPENDENCY' : true;
+  const openCount = state ? state.findings.filter((f) => f.status === 'OPEN').length : item.openSecrets;
+  const latestPending = state?.pending[0];
+  const fourEyesPendingBlocked = Boolean(
+    latestPending && state?.policy.requireSeparateApprover && latestPending.requestedBy === state.viewerAccountId,
+  );
+  const fourEyesDirectBlocked = Boolean(
+    !latestPending && state?.policy.requireSeparateApprover && state.issue.assigneeAccountId === state.viewerAccountId,
+  );
+  const activeValidGates = state ? state.gates.filter((g) => g.check.valid).length : item.activeGates;
+
+  const approve = async () => {
+    const payload = latestPending
+      ? { issueKey: item.issueKey, pendingGateId: latestPending.gateId }
+      : { issueKey: item.issueKey, scope: scope.value, ttlMinutes: Number(ttl), maxUses: Number(uses) };
+    const result = await run(
+      'approve-release-item',
+      () => call<{ gate: { gateId: string; scope: string }; receipt: string }>('approveGate', payload),
+      `Release gate approved for ${item.issueKey}`,
+    );
+    if (result) {
+      setReceipt({ gateId: result.gate.gateId, scope: result.gate.scope, receipt: result.receipt });
+      onChanged();
+    }
+  };
+
+  const request = async () => {
+    const result = await run(
+      'request-release-item',
+      () => call('requestGate', { issueKey: item.issueKey, scope: scope.value, ttlMinutes: Number(ttl), maxUses: Number(uses) }),
+      `Gate request sent for ${item.issueKey}`,
+    );
+    if (result) {
+      onChanged();
+      onClose();
+    }
+  };
+
+  return (
+    <Modal onClose={onClose} width="medium">
+      <ModalHeader>
+        <ModalTitle>
+          {receipt
+            ? `Gate approved for ${item.issueKey}`
+            : effectiveCanApprove && !blocked
+              ? `Inspect & approve ${item.issueKey}`
+              : `Inspect ${item.issueKey}`}
+        </ModalTitle>
+      </ModalHeader>
+      <ModalBody>
+        {receipt ? (
+          <Stack space="space.150">
+            <Text>
+              Gate <Code>{receipt.gateId}</Code> is active. Share this one-time signed receipt with your CI pipeline (not shown again):
+            </Text>
+            <CodeBlock language="text" text={receipt.receipt} shouldWrapLongLines />
+            <CodeBlock
+              language="bash"
+              text={`node tools/inspect-receipt.mjs --issue ${item.issueKey} --scope ${receipt.scope} "${receipt.receipt}"`}
+              shouldWrapLongLines
+            />
+          </Stack>
+        ) : error ? (
+          <LoadError message={error} />
+        ) : !state ? (
+          <Loading label={`Evaluating ${item.issueKey} live…`} />
+        ) : (
+          <Stack space="space.150">
+            <Inline spread="space-between" alignBlock="center" shouldWrap>
+              <Inline space="space.100" alignBlock="baseline">
+                <Heading size="medium">{`${state.assessment.score} / 100`}</Heading>
+                <Text color="color.text.subtle">Ship Confidence</Text>
+              </Inline>
+              <VerdictLozenge verdict={state.assessment.verdict} />
+            </Inline>
+            <Text>{state.issue.summary}</Text>
+            <Inline space="space.075" shouldWrap>
+              <Lozenge appearance={openCount > 0 ? 'removed' : 'success'}>{`${openCount} open secrets`}</Lozenge>
+              <Lozenge appearance={state.assessment.counts.unresolvedBlockers > 0 ? 'removed' : 'default'}>
+                {`${state.assessment.counts.unresolvedBlockers} blockers`}
+              </Lozenge>
+              <Lozenge appearance={activeValidGates > 0 ? 'success' : 'default'}>{`${activeValidGates} active gates`}</Lozenge>
+            </Inline>
+
+            {state.assessment.reasons.length > 0 ? (
+              <SectionMessage appearance={blocked ? 'error' : 'information'} title="Live context summary">
+                <Stack space="space.050">
+                  {state.assessment.reasons.map((r) => (
+                    <Text key={r}>• {r}</Text>
+                  ))}
+                </Stack>
+              </SectionMessage>
+            ) : null}
+
+            {blocked ? (
+              <Text size="small" color="color.text.subtle">
+                Gates are locked until blocking secrets are rotated or dependencies are resolved.{' '}
+                <Link href={`/browse/${item.issueKey}`}>Open {item.issueKey} in Jira</Link>.
+              </Text>
+            ) : latestPending ? (
+              <SectionMessage appearance={fourEyesPendingBlocked ? 'warning' : 'discovery'} title="Pending gate request ready">
+                <Stack space="space.050">
+                  <Text>
+                    {`${scopeLabel(latestPending.scope)} · ${latestPending.ttlMinutes} min · ${latestPending.maxUses} use${latestPending.maxUses === 1 ? '' : 's'}`}
+                  </Text>
+                  {fourEyesPendingBlocked ? (
+                    <Text>Four-eyes policy is on: another project administrator must approve a gate you requested.</Text>
+                  ) : null}
+                </Stack>
+              </SectionMessage>
+            ) : (
+              <Stack space="space.100">
+                {fourEyesDirectBlocked ? (
+                  <SectionMessage appearance="warning" title="Four-eyes policy enabled">
+                    <Text>
+                      This work item is assigned to you, so another project admin must approve the gate. You can request one now for a
+                      teammate to sign off.
+                    </Text>
+                  </SectionMessage>
+                ) : null}
+                <Inline space="space.150" alignBlock="end" shouldWrap>
+                  <Stack space="space.050">
+                    <Label labelFor="shipgate-rt-scope">Scope</Label>
+                    <Select
+                      inputId="shipgate-rt-scope"
+                      options={SCOPE_OPTIONS}
+                      value={scope}
+                      onChange={(opt: (typeof SCOPE_OPTIONS)[number] | null) => opt && setScope(opt)}
+                    />
+                  </Stack>
+                  <Stack space="space.050">
+                    <Label labelFor="shipgate-rt-ttl">Valid for (min)</Label>
+                    <Textfield id="shipgate-rt-ttl" type="number" min={5} max={1440} width={110} value={ttl} onChange={(e) => setTtl(inputValue(e))} />
+                  </Stack>
+                  <Stack space="space.050">
+                    <Label labelFor="shipgate-rt-uses">Uses</Label>
+                    <Textfield id="shipgate-rt-uses" type="number" min={1} max={10} width={80} value={uses} onChange={(e) => setUses(inputValue(e))} />
+                  </Stack>
+                </Inline>
+              </Stack>
+            )}
+          </Stack>
+        )}
+      </ModalBody>
+      <ModalFooter>
+        {receipt ? (
+          <Button appearance="primary" onClick={onClose}>
+            Done
+          </Button>
+        ) : (
+          <ButtonGroup label="Release train item actions">
+            <Button appearance="subtle" onClick={onClose}>
+              Close
+            </Button>
+            {state && !blocked && effectiveCanApprove && !fourEyesDirectBlocked ? (
+              <Button
+                appearance="primary"
+                isDisabled={fourEyesPendingBlocked || busy !== null}
+                onClick={() => void approve()}
+              >
+                {busy === 'approve-release-item'
+                  ? 'Approving…'
+                  : latestPending
+                    ? 'Approve pending gate'
+                    : 'Approve release gate'}
+              </Button>
+            ) : state && !blocked && (!effectiveCanApprove || fourEyesDirectBlocked) && !latestPending ? (
+              <Button appearance="primary" isDisabled={busy !== null} onClick={() => void request()}>
+                {busy === 'request-release-item' ? 'Requesting…' : 'Request release gate'}
+              </Button>
+            ) : null}
+          </ButtonGroup>
+        )}
+      </ModalFooter>
+    </Modal>
+  );
+}
+
+function ReleasesTab({
+  projectKey,
+  canApprove,
+  policy,
+  onEvaluated,
+}: {
+  projectKey: string;
+  canApprove: boolean;
+  policy: ProjectPolicy;
+  onEvaluated: () => void;
+}) {
   const { busy, run } = useMutation();
   const [versions, setVersions] = useState<JiraVersion[]>([]);
   const [loadingVersions, setLoadingVersions] = useState(true);
@@ -717,6 +943,7 @@ function ReleasesTab({ projectKey, onEvaluated }: { projectKey: string; onEvalua
   const manualVersionRef = useRef('');
   const [evaluation, setEvaluation] = useState<ReleaseTrainEvaluation | null>(null);
   const [packetOpen, setPacketOpen] = useState(false);
+  const [inspectingItem, setInspectingItem] = useState<ReleaseTrainEvaluation['report']['items'][number] | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -742,8 +969,8 @@ function ReleasesTab({ projectKey, onEvaluated }: { projectKey: string; onEvalua
     value: v.name,
   }));
 
-  const evaluateVersion = async () => {
-    const chosen = selectedVersion || manualVersionRef.current.trim();
+  const evaluateVersion = async (overrideVersion?: string) => {
+    const chosen = overrideVersion ?? (selectedVersion || manualVersionRef.current.trim());
     const res = await run('eval-release', () =>
       call<ReleaseTrainEvaluation>('evaluateReleaseVersion', chosen ? { versionName: chosen } : {}),
     );
@@ -860,6 +1087,7 @@ function ReleasesTab({ projectKey, onEvaluated }: { projectKey: string; onEvalua
                 { key: 'score', content: 'Score' },
                 { key: 'secrets', content: 'Open secrets' },
                 { key: 'gates', content: 'Active gates' },
+                { key: 'action', content: '' },
               ],
             }}
             rows={report.items.map((item) => ({
@@ -875,19 +1103,53 @@ function ReleasesTab({ projectKey, onEvaluated }: { projectKey: string; onEvalua
                   content:
                     item.driftedGates > 0 ? `${item.activeGates} (${item.driftedGates} drifted)` : String(item.activeGates),
                 },
+                {
+                  key: 'action',
+                  content: (
+                    <Button
+                      spacing="compact"
+                      appearance={item.verdict === 'NEEDS_SIGNOFF' ? 'primary' : 'subtle'}
+                      isDisabled={busy !== null}
+                      onClick={() => setInspectingItem(item)}
+                    >
+                      {item.verdict === 'NEEDS_SIGNOFF'
+                        ? canApprove
+                          ? 'Inspect & approve'
+                          : 'Inspect & request'
+                        : 'Inspect'}
+                    </Button>
+                  ),
+                },
               ],
             }))}
             emptyView={<Text>No work items are assigned to this Fix Version yet.</Text>}
           />
 
-          <Text size="small" color="color.text.subtlest">
-            Embed this live release card in Confluence Release Notes using the ShipGate: Release Readiness macro with target{' '}
-            <Code>{`${projectKey}@${report.versionName}`}</Code>.
-          </Text>
+          <Inline spread="space-between" alignBlock="center" shouldWrap>
+            <Text size="small" color="color.text.subtlest">
+              Embed this live release card in Confluence Release Notes using the ShipGate: Release Readiness macro with target{' '}
+              <Code>{`${projectKey}@${report.versionName}`}</Code>.
+            </Text>
+            <Link
+              href={`/issues/?jql=${encodeURIComponent(`project = "${projectKey}" AND fixVersion = "${report.versionName}"`)}`}
+              openNewTab
+            >
+              Open Fix Version in Jira (JQL)
+            </Link>
+          </Inline>
         </Stack>
       ) : null}
 
       <ModalTransition>
+        {inspectingItem ? (
+          <InspectReleaseItemModal
+            item={inspectingItem}
+            canApprove={canApprove}
+            policy={policy}
+            onChanged={() => void evaluateVersion(report?.versionName)}
+            onClose={() => setInspectingItem(null)}
+          />
+        ) : null}
         {packetOpen && evaluation ? (
           <AttestationModal
             title={`Release train packet: ${evaluation.report.projectKey} @ ${evaluation.report.versionName}`}
@@ -1445,7 +1707,7 @@ function ProjectPage() {
 
         <TabPanel>
           <Box paddingBlock="space.150">
-            <ReleasesTab projectKey={summary.projectKey} onEvaluated={refresh} />
+            <ReleasesTab projectKey={summary.projectKey} canApprove={data.canApprove} policy={data.policy} onEvaluated={refresh} />
           </Box>
         </TabPanel>
 

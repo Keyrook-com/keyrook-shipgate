@@ -173,6 +173,13 @@ export function summarizeReleaseTrain(input: {
       const keys = sortedItems.filter((i) => i.verdict === 'NEEDS_SIGNOFF').map((i) => i.issueKey);
       blockingReasons.push(`${counts.needsSignoff} of ${totalIssues} work items still need human release gate sign-off (${formatKeyList(keys)})`);
       nextSteps.push(`Have a project admin approve release gates for ${formatKeyList(keys)} in Jira.`);
+    } else if (input.truncated) {
+      verdict = 'NEEDS_SIGNOFF';
+      readinessScore = Math.min(average, 90);
+      blockingReasons.push(
+        `Release exceeds the single-pass evaluation limit (${totalIssues} work items checked); remaining items were not verified automatically`,
+      );
+      nextSteps.push('Review the remaining work items in Jira JQL before shipping this Fix Version.');
     } else {
       verdict = 'GO';
       readinessScore = average;
@@ -182,7 +189,7 @@ export function summarizeReleaseTrain(input: {
     if (counts.driftedGates > 0) {
       blockingReasons.push(`${counts.driftedGates} previously approved gate${counts.driftedGates === 1 ? '' : 's'} invalidated by context drift`);
     }
-    if (input.truncated) {
+    if (input.truncated && (counts.blockedSecrets > 0 || counts.blockedDependency > 0 || counts.needsSignoff > 0)) {
       nextSteps.push('Release contains more work items than the single-pass evaluation limit; review remaining items via Jira JQL.');
     }
   }

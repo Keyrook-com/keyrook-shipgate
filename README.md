@@ -3,8 +3,8 @@
 **Zero-secret firewall, native Jira workflow gate, and MCP release control for Jira, Confluence, Rovo, and AI coding agents.**
 
 [![Runs on Atlassian](https://img.shields.io/badge/Runs%20on%20Atlassian-Eligible-0052CC?style=flat-square)](PRIVACY.md)
-[![MCP & Rovo Tools](https://img.shields.io/badge/Atlassian%20MCP%20%26%20Rovo-9%20Tools-6554C0?style=flat-square)](#connect-a-coding-agent-over-mcp)
-[![Tests](https://img.shields.io/badge/Vitest-275%20Passing-00875A?style=flat-square)](#develop-and-test)
+[![MCP & Rovo Tools](https://img.shields.io/badge/Atlassian%20MCP%20%26%20Rovo-10%20Tools-6554C0?style=flat-square)](#connect-a-coding-agent-over-mcp)
+[![Tests](https://img.shields.io/badge/Vitest-279%20Passing-00875A?style=flat-square)](#develop-and-test)
 [![Zero Raw Secrets](https://img.shields.io/badge/Storage-Zero%20Raw%20Secrets-DE350B?style=flat-square)](#security-model)
 [![License: MIT](https://img.shields.io/badge/License-MIT-172B4D?style=flat-square)](LICENSE)
 
@@ -84,10 +84,13 @@ The verdict follows fixed rules, in order: any open critical or high secret give
 - **Jira Dashboard Gadget (`jira:dashboardGadget`):** add **ShipGate: Secret & Release Hygiene** to any Jira Dashboard and choose a project to track live hygiene score, open secrets by severity, active/pending gates, top 3 riskiest work items, SHA-256 audit chain integrity, and one-click JQL filters.
 
 ![ShipGate: Secret and Release Hygiene Jira Dashboard Gadget](docs/images/dashboard-gadget.png)
-- **Per-project enterprise policy:** in the project page's **Policy** tab, project admins configure the minimum Ship Confidence (60, 70, 80 or 90), whether a linked runbook is required, whether ShipGate auto-comments a redacted alert on new leaks, default gate lifetime and uses, **Require separate approver (four-eyes)** to prevent self-approval, **Block shipping on Medium secrets** for strict teams, and a **Safe literal allowlist** (non-regex internal mock hosts or fixture prefixes, zero ReDoS risk). Every change is audited.
-- **Teamwork Graph enrichment with graceful degradation:** ShipGate queries Teamwork Graph for Confluence page owners (`confluencePageOwners`, with `confluencePageCreator` fallback) and linked pull requests (`jiraWorkItemLinkedExternalPullRequests`), and labels the live signal provenance (`Teamwork Graph + REST` vs `Confluence REST`) right in the Context tab. When the graph is unavailable on a fresh or restricted site, ShipGate degrades transparently to Jira and Confluence REST data.
+- **Per-project enterprise policy & dry-run simulator:** in the project page's **Policy** tab, project admins configure the minimum Ship Confidence (60, 70, 80 or 90), whether a linked runbook is required, whether ShipGate auto-comments a redacted alert on new leaks, default gate lifetime and uses, **Require separate approver (four-eyes)** to prevent self-approval, **Block shipping on Medium secrets** for strict teams, and a **Safe literal allowlist** (non-regex internal mock hosts or fixture prefixes, zero ReDoS risk). Admins can test unsaved policy changes against real snippets in the in-memory **Policy dry-run simulator** before clicking Save. Every saved change is audited.
 
-![Live Teamwork Graph Confluence runbook owner resolution and right-sidebar issue context](docs/images/twg-issue-context.png)
+![Policy dry-run simulator decoding a Kubernetes Secret YAML while applying the safe literal allowlist](docs/images/policy-simulator.png)
+
+- **Teamwork Graph enrichment & Context provenance:** ShipGate queries Teamwork Graph for Confluence page owners (`confluencePageOwners`, with `confluencePageCreator` fallback), linked external pull requests (`jiraWorkItemLinkedExternalPullRequests`), and assignee workload (`atlassianUserAssignedJiraWorkItems`), surfacing live provenance badges (`Jira REST`, `Confluence`, `TWG Pull requests`, `TWG Owner load`, and the HMAC-bound context digest) in the **Why this score** tab. When the graph is unavailable on a fresh or restricted site, ShipGate degrades transparently to Jira and Confluence REST data.
+
+![Live Teamwork Graph Context provenance card showing Confluence owner resolution and assignee workload](docs/images/twg-issue-context.png)
 
 ![Live ShipGate: Release Readiness Confluence macro and dynamic ShipGate: Clean byline](docs/images/confluence-macro.png)
 
@@ -95,11 +98,15 @@ The verdict follows fixed rules, in order: any open critical or high secret give
 
 - **Scoped, time-boxed, use-limited:** a gate covers one work item, one scope (`staging-deploy`, `prod-release` or `agent-pr-merge`), a lifetime of 5-1440 minutes, and 1-10 atomic uses.
 - **Agents ask, humans approve:** Rovo agents and external MCP clients can call `request-release-gate`, which creates a pending request that grants nothing until a Jira **project admin** approves it in the ShipGate panel. Approval is intentionally not an MCP or Rovo tool. Admins can also **deny** requests with an audited reason.
+- **Release Train Gate (Jira Fix Version) with inline Inspect & approve:** in the project page's **Release trains** tab, via the tri-mode Confluence macro (`PLAT@v2.4.0`), or through `evaluate-release-version` in Rovo, MCP, and Jira Automation, ShipGate rolls up every work item in a Jira Fix Version into one fail-closed Go / No-Go verdict (`GO`, `NEEDS_SIGNOFF`, `NO_GO_DEPENDENCY`, `NO_GO_SECRETS`, `EMPTY`), lets project admins inspect and approve gates inline without leaving the release view, and exports a Markdown + JSON release packet.
+
+![Release Train Gate evaluating a Jira Fix Version with inline Inspect and approve modal](docs/images/release-train-gate.png)
+
 - **Native Jira workflow validators (`jira:workflowValidator`):** admins can attach **ShipGate: Block Exposed Secrets** or **ShipGate: Require Ship Ready & Approved Gate** directly to any Jira workflow transition (such as *Ready for Release* or *Done*). Jira itself blocks the transition fail-closed until secrets are rotated and an approved, non-drifted gate is active.
 
 ![Native Jira workflow validator blocking transition with leaked secrets](docs/images/workflow-blocked.png)
 
-- **Native Jira Automation (`automation:actionProvider`):** four `ShipGate:` actions with an interactive UI Kit 2 configuration form and typed Smart Values (`{{fetchedShipgateReadiness.verdict}}`, `{{fetchedShipgateReadiness.shipConfidence}}`, `{{fetchedShipgateReadiness.openSecrets}}`, `{{fetchedShipgateSanitized.sanitizedText}}`) so release teams can branch, notify, or block downstream automation rules natively.
+- **Native Jira Automation (`automation:actionProvider`):** five `ShipGate:` actions with an interactive UI Kit 2 configuration form and typed Smart Values (`{{fetchedShipgateReadiness.verdict}}`, `{{fetchedShipgateReadiness.shipConfidence}}`, `{{fetchedShipgateReadiness.openSecrets}}`, `{{fetchedShipgateRelease.verdict}}`, `{{fetchedShipgateSanitized.sanitizedText}}`) so release teams can branch, notify, or block downstream automation rules natively.
 
 ![Native Jira Automation ShipGate action exposing typed fetchedShipgateReadiness Smart Values](docs/images/jira-automation.png)
 
@@ -122,7 +129,7 @@ Click **Export attestation** on a work item, **Export compliance report** in the
 |---|---|---|
 | Jira work item (panel) | `jira:issuePanel` | Ship Confidence score and verdict, **Export attestation** (Markdown + JSON), masked findings with **Mark rotated**, **Mark all rotated**, **Dismiss** (false positive) and rotation steps, release gates (request, approve with CI handoff command, deny, check, verify receipt, revoke), inline **Sanitize & comment**, and "Why this score". |
 | Jira work item (sidebar) | `jira:issueContext` | Always-visible right-sidebar glance beneath Details showing live Ship Confidence, verdict, open secrets, active/pending gates, primary blocker, and quick Rescan. |
-| Jira project | `jira:projectPage` | Hygiene score, release posture `BarChart`, open secrets `PieChart`, Quick JQL filters, riskiest work items, recent findings, pending approval queue with **Inspect & approve** and **Deny**, drift indicators on active gates, **Pre-paste sanitizer**, filterable 100-event **Audit trail** + **Export compliance report** (Markdown, JSON, CSV), **Policy** (four-eyes, strict medium, safe literal allowlist), **MCP & agents** setup, **Create demo work item**, and **Scan recent work items**. |
+| Jira project | `jira:projectPage` | Hygiene score, rotation **MTTR & overdue exposure SLA**, release posture `BarChart`, open secrets `PieChart`, Quick JQL filters, riskiest work items, recent findings, pending approval queue with **Inspect & approve** and **Deny**, drift indicators on active gates, **Release trains** (Fix Version fail-closed Go / No-Go gate with inline **Inspect & approve / request**, JQL link, and exportable release packet), **Pre-paste sanitizer**, filterable 100-event **Audit trail** + **Export compliance report** (Markdown, JSON, CSV), **Policy** with in-memory **dry-run simulator** (four-eyes, strict medium, safe literal allowlist), **MCP & agents** setup, **Create demo work item**, and **Scan recent work items**. |
 | Jira Dashboards | `jira:dashboardGadget` | **ShipGate: Secret & Release Hygiene** gadget with project selector, live hygiene score, open secrets by severity, active/pending gates, top 3 riskiest items, audit chain verification badge, and JQL links. |
 | Jira JQL search | `jira:entityProperty` | Zero-secret issue property (`shipgate-readiness`) indexed into JQL: `shipgateVerdict`, `shipgateScore`, `shipgateOpenSecrets`, `shipgateActiveGates`. |
 | Jira workflow transitions | `jira:workflowValidator` | Two native transition validators (**ShipGate: Block Exposed Secrets** across Jira + linked Confluence pages, and **ShipGate: Require Ship Ready & Approved Gate**) enforcing policy inside Jira workflows, fail-closed. |
@@ -154,7 +161,7 @@ ShipGate needs Jira and works with Confluence. It is one installation that cover
 9. Add a comment with the made-up value `SMOKE_TEST_TOKEN=Rk7mQ2vX9pL4tW8z`, then click **Check** on the gate again. It now fails closed with **DRIFT_DETECTED**: the signature is still genuine, but a new secret appeared after approval.
 10. Click **Export attestation** in the issue panel to copy a Markdown or JSON release attestation, then click **Revoke** on the gate with a reason. Open the project's **ShipGate -> Audit trail** tab to verify the hash chain and try **Export compliance report**, or open **Pre-paste sanitizer** and click **Load synthetic sample -> Sanitize text**.
 11. Try **Quick JQL filters** in the **Riskiest work items** tab (such as `shipgateVerdict = "BLOCKED_SECRETS"` or `shipgateOpenSecrets > 0`), pin **ShipGate: Secret & Release Hygiene** onto a Jira Dashboard, or attach **ShipGate: Require Ship Ready & Approved Gate** to a workflow transition in **Project settings -> Workflows**.
-12. In Confluence, open any page to see the dynamic **ShipGate** byline (`Clean` or secret count) and try **Sanitize draft**, or type `/shipgate` to insert the dual-mode **ShipGate: Release Readiness** macro bound to a Jira work item (`PLAT-33510`) or an entire Jira project (`PLAT`). When you are done, delete the demo work item.
+12. In Confluence, open any page to see the dynamic **ShipGate** byline (`Clean` or secret count) and try **Sanitize draft**, or type `/shipgate` to insert the tri-mode **ShipGate: Release Readiness** macro bound to a Jira work item (`PLAT-33510`), a Fix Version release train (`PLAT@v2.4.0`), or an entire Jira project (`PLAT`). When you are done, delete the demo work item.
 
 ## Connect a coding agent over MCP
 
@@ -182,8 +189,8 @@ flowchart LR
     C[Confluence pages] -- avi events --> T
     W[Jira workflow<br/>validators] -- transition check --> S
     UI[Issue panel · Project page<br/>· Dashboard gadget · Byline] -- resolver --> S
-    R[Rovo agent<br/>ShipGate Guardian] -- 9 actions --> S
-    M[Atlassian MCP endpoint] -- 9 rovo:mcp tools --> S
+    R[Rovo agent<br/>ShipGate Guardian] -- 10 actions --> S
+    M[Atlassian MCP endpoint] -- 10 rovo:mcp tools --> S
     T --> S[ShipGate service]
     S -- REST asUser + JQL property --> J
     S -- REST asUser --> C
@@ -198,8 +205,8 @@ flowchart LR
 |---|---|
 | `src/core/` | Pure, fully tested engines: secret scanner and 54 detectors (including base64 K8s/Docker payload inspection) with remediation & literal allowlist, pre-paste sanitizer, Ship Confidence, Release Train (Fix Version) aggregator, rotation MTTR/SLA summary, project policy, gate engine (HMAC claims, receipts, verdicts, check steps), release attestation & CSV audit builder, audit hash chain, personal data erasure, text extraction (ADF and storage format). |
 | `src/services/` | Forge adapters: Jira (including JQL entity properties and project search), Confluence, Teamwork Graph calls, KVS storage, and the orchestration use cases that combine them. |
-| `src/actions/`, `src/resolvers/`, `src/triggers/`, `src/validators/` | Entry points for the 9 Rovo/MCP/Automation actions, UI Kit resolvers, product events, dynamic Confluence byline properties, and Jira workflow validators. |
-| `src/frontend/` | UI Kit 2 (`render: native`) surfaces: Jira issue panel, Jira right-sidebar issue context, Jira project page, Jira dashboard gadget, Jira Automation action config form, Confluence page byline, and dual-mode Confluence Release Readiness macro. |
+| `src/actions/`, `src/resolvers/`, `src/triggers/`, `src/validators/` | Entry points for the 10 Rovo/MCP tools, 5 Jira Automation actions, UI Kit resolvers, product events, dynamic Confluence byline properties, and Jira workflow validators. |
+| `src/frontend/` | UI Kit 2 (`render: native`) surfaces: Jira issue panel, Jira right-sidebar issue context (with live cross-module sync), Jira project page, Jira dashboard gadget, Jira Automation action config form, Confluence page byline, and tri-mode Confluence Release Readiness macro. |
 | `skills/shipgate-preflight/` | The Forge `rovo:skill` and the open-source agent skill. One folder serves both. |
 | `tools/`, `examples/` | Zero-dependency `sg1` receipt inspector CLI, ready-to-copy MCP client configs (`examples/mcp/`), and GitHub Actions / Bitbucket Pipelines workflow templates. |
 
@@ -222,7 +229,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs the typecheck and the tests (275 tests across 22 test suites).
+`npm run check` runs the typecheck and the tests (279 tests across 23 test suites).
 
 ```bash
 forge lint
@@ -235,7 +242,7 @@ forge install -s <your-site>.atlassian.net -p Confluence -e development
 
 ## Scope and compatibility
 
-- **Teamwork Graph, with graceful degradation.** Where the site's graph answers, page owners and linked pull requests come from the Teamwork Graph. On fresh or restricted sites, where graph queries may not be permitted yet, ShipGate switches to Jira and Confluence REST data and shows the source next to the score. Scores, gates and the audit trail work the same either way.
+- **Teamwork Graph, with graceful degradation.** Where the site's graph answers, Confluence page owners, linked external pull requests, and assignee workload come from the Teamwork Graph and appear in the Context provenance card. On fresh or restricted sites, where graph queries may not be permitted yet, ShipGate switches to Jira and Confluence REST data and shows the source next to the score. Scores, gates and the audit trail work the same either way.
 - **MCP clients.** Tested end to end with Claude Code. See [Connect a coding agent over MCP](#connect-a-coding-agent-over-mcp).
 - **What is scanned.** Work item summaries, descriptions and comments, and the Confluence pages linked to a work item or opened in the byline. Attachments, code repositories and CI logs are outside this version's scope.
 
