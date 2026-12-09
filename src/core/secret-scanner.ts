@@ -155,28 +155,62 @@ interface Candidate {
   end: number;
 }
 
+const INVISIBLE_CHAR_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD]/;
+
+/**
+ * Strips invisible zero-width / soft-hyphen characters while preserving a map
+ * back to original string indices so copy-paste artifacts or deliberate
+ * zero-width obfuscation (`ghp_\u200B...`) cannot evade detection or redaction.
+ */
+function stripInvisibleWithMap(text: string): { clean: string; toOriginal: number[] | null } {
+  if (!INVISIBLE_CHAR_RE.test(text)) return { clean: text, toOriginal: null };
+  let clean = '';
+  const toOriginal: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (!INVISIBLE_CHAR_RE.test(ch)) {
+      clean += ch;
+      toOriginal.push(i);
+    }
+  }
+  return { clean, toOriginal };
+}
+
 function visiblePrefixOf(detector: Detector, secret: string): string {
   if (!detector.prefix) return '';
   const match = detector.prefix.exec(secret);
   return match && match.index === 0 ? match[0] : '';
 }
 
+function isCandidateAllowlisted(detector: Detector, secret: string, groups: MatchGroups, allowlist?: readonly string[]): boolean {
+  if (!allowlist || allowlist.length === 0) return false;
+  if (isAllowlisted(secret, allowlist)) return true;
+  if (detector.allowlistGroup !== undefined) {
+    const secondary = groups[detector.allowlistGroup];
+    if (secondary && isAllowlisted(secondary, allowlist)) return true;
+  }
+  return false;
+}
+
 function collectCandidates(text: string, detectorIds?: readonly string[], allowlist?: readonly string[]): Candidate[] {
+  const { clean, toOriginal } = stripInvisibleWithMap(text);
   const candidates: Candidate[] = [];
   for (const compiled of COMPILED) {
     const { detector, regex } = compiled;
     if (detectorIds && !detectorIds.includes(detector.id)) continue;
-    for (const match of text.matchAll(regex)) {
+    for (const match of clean.matchAll(regex)) {
       const secret = match[detector.group];
       const span = match.indices?.[detector.group];
       if (!secret || !span) continue;
       if (isPlaceholder(secret)) continue;
-      if (isAllowlisted(secret, allowlist) || isAllowlisted(match[0], allowlist)) continue;
+      const groups: MatchGroups = Array.from(match);
+      if (isCandidateAllowlisted(detector, secret, groups, allowlist)) continue;
       const body = secret.slice(visiblePrefixOf(detector, secret).length);
       if (detector.minEntropy !== undefined && shannonEntropy(body) < detector.minEntropy) continue;
-      const groups: MatchGroups = Array.from(match);
       if (detector.validate && !detector.validate(secret, groups)) continue;
-      candidates.push({ compiled, secret, groups, start: span[0], end: span[1] });
+      const start = toOriginal ? (toOriginal[span[0]] ?? span[0]) : span[0];
+      const end = toOriginal ? ((toOriginal[span[1] - 1] ?? span[1] - 1) + 1) : span[1];
+      candidates.push({ compiled, secret, groups, start, end });
     }
   }
   return candidates;
@@ -200,6 +234,28 @@ function lineAt(text: string, index: number): number {
   let line = 1;
   for (let i = 0; i < index; i += 1) if (text.charCodeAt(i) === 10) line += 1;
   return line;
+}
+
+export interface DetectedSpan {
+  ruleId: string;
+  start: number;
+  end: number;
+}
+
+/** Shared non-overlapping span detector used by `sanitizeDraftText` so scanner & sanitizer always match identically. */
+export function findSecretSpans(
+  text: string,
+  options?: { detectorIds?: readonly string[]; allowlist?: readonly string[]; maxChars?: number },
+): { spans: DetectedSpan[]; input: string; truncated: boolean } {
+  const limit = options?.maxChars ?? MAX_SCAN_CHARS;
+  const truncated = text.length > limit;
+  const input = truncated ? text.slice(0, limit) : text;
+  const candidates = resolveOverlaps(collectCandidates(input, options?.detectorIds, options?.allowlist));
+  return {
+    spans: candidates.map((c) => ({ ruleId: c.compiled.detector.id, start: c.start, end: c.end })),
+    input,
+    truncated,
+  };
 }
 
 function detectSpans(

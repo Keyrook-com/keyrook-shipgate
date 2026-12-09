@@ -140,6 +140,34 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
     if (done) onChanged();
   };
 
+  const rotateEverywhere = async (f: Finding) => {
+    const res = await run(`rotate-blast:${f.id}`, () =>
+      call<{ rotated: boolean; count: number; issuesRotated: string[]; pagesRotated: string[] }>('markRotatedEverywhere', {
+        findingId: f.id,
+        ...(f.location.kind === 'confluence-page' ? { locationRef: f.location.ref } : {}),
+      }),
+    );
+    if (res) {
+      flag(
+        'success',
+        `Rotated across ${res.count} location${res.count === 1 ? '' : 's'}`,
+        `Updated ${res.issuesRotated.length} Jira work item${res.issuesRotated.length === 1 ? '' : 's'} and ${res.pagesRotated.length} Confluence page${res.pagesRotated.length === 1 ? '' : 's'} sharing this HMAC fingerprint.`,
+      );
+      onChanged();
+    }
+  };
+
+  const blastEntries = Object.values(state.blastRadius ?? {});
+  const blastTooltip = (f: Finding) => {
+    const r = state.blastRadius?.[f.id];
+    if (!r) return '';
+    const parts = [
+      ...r.otherIssues.map((i) => i.issueKey),
+      ...r.otherPages.map((p) => `Confluence: ${p.title}`),
+    ];
+    return `Also exposed in ${parts.slice(0, 6).join(', ')}${parts.length > 6 ? `, and ${parts.length - 6} more` : ''} (matched via keyed HMAC fingerprint)`;
+  };
+
   const rotateAll = async () => {
     const res = await run('rotate-all', () => call<{ rotated: boolean; count: number }>('markAllRotated'));
     setConfirmRotateAll(false);
@@ -169,52 +197,87 @@ function SecretsTab({ state, onChanged }: { state: PanelState; onChanged: () => 
 
   const canDismiss = (f: Finding) => f.status === 'OPEN' && (f.severity === 'MEDIUM' || state.canApprove);
 
-  const rows = state.findings.map((f) => ({
-    key: f.id,
-    cells: [
-      { key: 'severity', content: <SeverityLozenge severity={f.severity} /> },
-      {
-        key: 'rule',
-        content:
-          f.status === 'OPEN' && f.remediation ? (
-            <Tooltip content={f.remediation}>
-              <Text>{f.ruleName}</Text>
-            </Tooltip>
-          ) : (
-            f.ruleName
-          ),
-      },
-      { key: 'value', content: <Code>{f.maskedPreview}</Code> },
-      { key: 'where', content: where(f) },
-      { key: 'seen', content: relativeTime(f.firstSeenAt) },
-      { key: 'status', content: <FindingStatus finding={f} /> },
-      {
-        key: 'action',
-        content:
-          f.status === 'OPEN' ? (
-            <ButtonGroup label="Finding actions">
-              <Tooltip content="Confirm the credential was revoked at its issuer and replaced">
-                <Button spacing="compact" isDisabled={busy !== null} onClick={() => void rotate(f)}>
-                  {busy === `rotate:${f.id}` ? 'Saving…' : 'Mark rotated'}
-                </Button>
+  const rows = state.findings.map((f) => {
+    const radius = state.blastRadius?.[f.id];
+    return {
+      key: f.id,
+      cells: [
+        { key: 'severity', content: <SeverityLozenge severity={f.severity} /> },
+        {
+          key: 'rule',
+          content:
+            f.status === 'OPEN' && f.remediation ? (
+              <Tooltip content={f.remediation}>
+                <Text>{f.ruleName}</Text>
               </Tooltip>
-              {canDismiss(f) ? (
-                <Tooltip content="Dismiss as a false positive (for example, a synthetic test fixture) with an audited reason">
-                  <Button appearance="subtle" spacing="compact" isDisabled={busy !== null} onClick={() => setDismissing(f)}>
-                    Dismiss
-                  </Button>
+            ) : (
+              f.ruleName
+            ),
+        },
+        { key: 'value', content: <Code>{f.maskedPreview}</Code> },
+        { key: 'where', content: where(f) },
+        { key: 'seen', content: relativeTime(f.firstSeenAt) },
+        {
+          key: 'status',
+          content: (
+            <Inline space="space.050" shouldWrap>
+              <FindingStatus finding={f} />
+              {radius && radius.totalLocations > 1 ? (
+                <Tooltip content={blastTooltip(f)}>
+                  <Lozenge appearance="removed">{`Blast · ${radius.totalLocations} places`}</Lozenge>
                 </Tooltip>
               ) : null}
-            </ButtonGroup>
-          ) : (
-            ''
+            </Inline>
           ),
-      },
-    ],
-  }));
+        },
+        {
+          key: 'action',
+          content:
+            f.status === 'OPEN' ? (
+              <ButtonGroup label="Finding actions">
+                <Tooltip content="Confirm the credential was revoked at its issuer and replaced">
+                  <Button spacing="compact" isDisabled={busy !== null} onClick={() => void rotate(f)}>
+                    {busy === `rotate:${f.id}` ? 'Saving…' : 'Mark rotated'}
+                  </Button>
+                </Tooltip>
+                {radius && radius.openLocations > 1 ? (
+                  <Tooltip content={blastTooltip(f)}>
+                    <Button
+                      appearance="warning"
+                      spacing="compact"
+                      isDisabled={busy !== null}
+                      onClick={() => void rotateEverywhere(f)}
+                    >
+                      {busy === `rotate-blast:${f.id}` ? 'Saving…' : `Rotate all (${radius.openLocations})`}
+                    </Button>
+                  </Tooltip>
+                ) : null}
+                {canDismiss(f) ? (
+                  <Tooltip content="Dismiss as a false positive (for example, a synthetic test fixture) with an audited reason">
+                    <Button appearance="subtle" spacing="compact" isDisabled={busy !== null} onClick={() => setDismissing(f)}>
+                      Dismiss
+                    </Button>
+                  </Tooltip>
+                ) : null}
+              </ButtonGroup>
+            ) : (
+              ''
+            ),
+        },
+      ],
+    };
+  });
 
   return (
     <Stack space="space.150">
+      {blastEntries.length > 0 ? (
+        <SectionMessage appearance="warning" title="Credential reuse blast radius detected">
+          <Text>
+            One or more exposed credentials on this work item also appear in other Jira work items or Confluence pages (matched privately
+            by keyed HMAC fingerprint, never raw secrets). Rotate once at the issuer, then click Rotate all to mark every copy rotated.
+          </Text>
+        </SectionMessage>
+      ) : null}
       {openCount > 1 ? (
         <Inline spread="space-between" alignBlock="center" shouldWrap>
           <Text size="small" color="color.text.subtle">
@@ -312,6 +375,15 @@ function GateCheckModal({ result, onClose }: { result: Inspection; onClose: () =
             <Text>{result.message}</Text>
           </Inline>
           <Text color="color.text.subtle">{result.explanation}</Text>
+          {result.drift && result.drift.summary.length > 0 ? (
+            <SectionMessage appearance="warning" title="What changed since approval">
+              <Stack space="space.050">
+                {result.drift.summary.map((line) => (
+                  <Text key={line}>• {line}</Text>
+                ))}
+              </Stack>
+            </SectionMessage>
+          ) : null}
           <DynamicTable
             head={{
               cells: [

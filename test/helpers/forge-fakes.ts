@@ -57,6 +57,7 @@ class FakeSite {
   issueProperties = new Map<string, Record<string, unknown>>();
   pages = new Map<string, FakePage>();
   forbiddenPages = new Set<string>();
+  forbiddenProjects = new Set<string>();
   issueTypesByProject = new Map<string, Array<{ id: string; name: string; subtask?: boolean }>>();
   lastCreatedIssueType: unknown = undefined;
   projects: Array<{ key: string; name: string }> = [{ key: 'SHIP', name: 'ShipGate Test' }];
@@ -72,6 +73,7 @@ class FakeSite {
     this.issueProperties.clear();
     this.pages.clear();
     this.forbiddenPages.clear();
+    this.forbiddenProjects.clear();
     this.issueTypesByProject.clear();
     this.lastCreatedIssueType = undefined;
     this.projects = [{ key: 'SHIP', name: 'ShipGate Test' }];
@@ -151,8 +153,14 @@ class FakeSite {
     const [, , , resource, key, sub, propKey] = parts;
 
     if (resource === 'mypermissions') {
+      const proj = url.searchParams.get('projectKey') ?? '';
+      const canBrowse = !this.forbiddenProjects.has(proj);
       return response(200, {
-        permissions: { ADMINISTER_PROJECTS: { havePermission: this.canApprove }, ADMINISTER: { havePermission: false } },
+        permissions: {
+          BROWSE_PROJECTS: { havePermission: canBrowse },
+          ADMINISTER_PROJECTS: { havePermission: canBrowse && this.canApprove },
+          ADMINISTER: { havePermission: false },
+        },
       });
     }
     if (resource === 'project' && key === 'search' && method === 'GET') {

@@ -4,7 +4,7 @@
 
 [![Runs on Atlassian](https://img.shields.io/badge/Runs%20on%20Atlassian-Eligible-0052CC?style=flat-square)](PRIVACY.md)
 [![MCP & Rovo Tools](https://img.shields.io/badge/Atlassian%20MCP%20%26%20Rovo-10%20Tools-6554C0?style=flat-square)](#connect-a-coding-agent-over-mcp)
-[![Tests](https://img.shields.io/badge/Vitest-279%20Passing-00875A?style=flat-square)](#develop-and-test)
+[![Tests](https://img.shields.io/badge/Vitest-287%20Passing-00875A?style=flat-square)](#develop-and-test)
 [![Zero Raw Secrets](https://img.shields.io/badge/Storage-Zero%20Raw%20Secrets-DE350B?style=flat-square)](#security-model)
 [![License: MIT](https://img.shields.io/badge/License-MIT-172B4D?style=flat-square)](LICENSE)
 
@@ -50,8 +50,8 @@ ShipGate puts a gate where that context lives:
 
 - **54 credential detectors (including encoded payloads):** AWS (access keys, secret keys, SigV4 presigned URLs), GitHub (classic, fine-grained, OAuth, App), GitLab, OpenAI, Anthropic, xAI, Groq, Perplexity, Stripe (live, test, and webhook secrets), Slack, Discord, Cloudflare, Atlassian, Bitbucket, Google (API key, OAuth secret, GCP service account JSON), npm, PyPI, SendGrid, Twilio, Hugging Face, Azure (Storage account key, SAS token URLs), DigitalOcean, Shopify, Linear, Supabase, HashiCorp Vault, Grafana Cloud, Postman, Datadog, Vercel, Sentry, Resend, Telegram, base64 Kubernetes Secret YAML `data:` blocks, base64 Docker `config.json` auth entries, URL query-string secrets, HTTP `Authorization: Basic` / `Bearer` headers, `curl -u` credentials, private keys, JWTs, database connection strings with passwords, and secret-looking values assigned to credential variables.
 - **Automatic scanning & auto-cleanup:** runs on Jira issue create, update, and comment events, plus Confluence page create and update events. Any work item with an open blocking finding gets the label `shipgate-secret-alert`, and ShipGate automatically removes the label once all blocking secrets are rotated or dismissed.
-- **Zero raw secrets at rest:** stores only **keyed HMAC fingerprints and masked previews** (`ghp_****2O4o`). A raw secret is never stored, logged, written to issue properties, or returned, not even to admins.
-- **Rotation-aware, bulk rotation & false-positive lifecycle:** deleting a value from Jira text does not un-leak it. A finding closes only when someone marks it **rotated** (individually or via **Mark all rotated**) or **dismisses it as a false positive** with a mandatory audited reason (high and critical Jira findings require a project admin to dismiss).
+- **Zero raw secrets at rest & Zero-Knowledge Secret Blast Radius:** stores only **keyed HMAC fingerprints and masked previews** (`ghp_****2O4o`). Because identical credentials leaked across multiple Jira work items or Confluence pages produce the same keyed HMAC fingerprint without storing raw values, ShipGate automatically surfaces the permission-filtered **blast radius** (every accessible sibling ticket and page sharing that credential) and lets engineers click **Rotate all (N)** once they revoke the key at its issuer.
+- **Zero-width obfuscation defense & rotation lifecycle:** strips invisible zero-width/soft-hyphen copy-paste characters (`\u200B`, `\u00AD`, `\uFEFF`) before matching so obfuscated tokens cannot evade detection or redaction. Deleting a value from Jira text does not un-leak it: a finding closes only when marked **rotated** (individually, per work item via **Mark all rotated**, or across its full HMAC blast radius via **Rotate all**) or **dismissed as a false positive** with a mandatory audited reason (high and critical Jira findings require a project admin to dismiss).
 - **Provider-specific remediation:** every finding includes exact rotation instructions (such as AWS IAM `aws iam delete-access-key` or GitHub PAT revocation) in the Jira panel, Confluence byline, and agent `howToFix` field.
 - **Pre-paste sanitizer & inline Sanitize & comment (UI + MCP/Rovo `sanitize-before-post`):** scrub logs, stack traces, or `.env` blocks in memory to `[REDACTED:<RULE>]` in the project page, via `sanitize-before-post` from coding agents, or directly in the work item's **Sanitize & comment** tab, which posts the already-redacted comment as the signed-in user so raw credentials never touch Jira or edit history.
 - **Optional auto-comment alert:** project admins can turn on **Auto-comment alert on new leaks** in the **Policy** tab (off by default) so ShipGate posts one redacted Jira warning comment with rotation steps whenever a new high or critical secret appears, without ever echoing the raw credential.
@@ -110,7 +110,7 @@ The verdict follows fixed rules, in order: any open critical or high secret give
 
 ![Native Jira Automation ShipGate action exposing typed fetchedShipgateReadiness Smart Values](docs/images/jira-automation.png)
 
-- **Cryptographic context binding and live drift detection:** approval signs the gate's claims with HMAC-SHA256, including a hash of the live risk context. Click **Check** on any gate, or paste a receipt (`sg1....`), to watch all six verification steps run in order (signature, revocation, binding, expiry, uses, risk context). Paste a new secret after approval and the gate immediately fails closed with `DRIFT_DETECTED`.
+- **Scope-locked, cryptographic context binding & explainable Drift Diff:** approval signs the gate's claims with HMAC-SHA256, bound to both the requested scope (`staging-deploy`, `prod-release`, or `agent-pr-merge`) and a hash + zero-secret snapshot of the live risk context. Calling `verify-release-gate` or `consume-release-gate` with `scope` enforces strict scope locking (`SCOPE_MISMATCH`), so a staging gate can never unlock a production release. Click **Check** on any gate, or paste a receipt (`sg1....`), to watch all six verification steps run in order (signature, revocation, binding, expiry, uses, risk context). Paste a new secret after approval and the gate immediately fails closed with `DRIFT_DETECTED` plus an explicit **What changed since approval** diff naming the newly added secret or blocker.
 
 ![Live 6-step gate verification failing closed with DRIFT_DETECTED](docs/images/drift-detected.png)
 
@@ -214,7 +214,7 @@ flowchart LR
 
 - **No raw secrets at rest or in transit out of the scanner.** Findings hold a keyed fingerprint (HMAC with a derived key), the rule, the location, and a masked preview. Audit details pass through the same redactor before they are hashed. JQL entity properties store only verdict, numeric score, counts, and timestamp.
 - **Per-installation keys.** A random master key is created in Forge secret storage on first use. Separate keys for fingerprints and gate signing are derived from it. Nothing is hard-coded.
-- **Identity comes from Forge, not from the model.** Every action reads `accountId` from the invocation context and ignores identity fields in the LLM-filled inputs. Jira and Confluence calls run `asUser`, so users only see what they could already see.
+- **Identity, permissions & prompt-injection defense:** Every action reads `accountId` from the invocation context and ignores identity fields in LLM-filled inputs. Jira, Confluence, project-overview, and blast-radius reads all enforce live `asUser` permissions (`BROWSE_PROJECTS`, issue read, page read, and verified remote-link ownership). Rovo and MCP responses include `trustBoundary` metadata and flag indirect prompt-injection patterns embedded in untrusted Jira/Confluence text.
 - **Humans approve, agents request.** No action can approve a gate. Approval requires the project admin permission (`ADMINISTER_PROJECTS` or `ADMINISTER`), checked live.
 - **Fail closed.** A gate or workflow validator that cannot verify context for any reason blocks shipping.
 - **Personal data reporting.** The only personal data stored is Atlassian account IDs. A daily scheduled trigger reports them to Atlassian's personal data reporting API once per 7-day cycle (scope `report:personal-data`). It erases closed accounts everywhere: audit events keep their hash links, and any live gate approved by the closed account is revoked. See [PRIVACY.md](PRIVACY.md).
@@ -229,7 +229,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs the typecheck and the tests (279 tests across 23 test suites).
+`npm run check` runs the typecheck and the tests (287 tests across 24 test suites).
 
 ```bash
 forge lint

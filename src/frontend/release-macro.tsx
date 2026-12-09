@@ -25,7 +25,7 @@ import ForgeReconciler, {
   xcss,
 } from '@forge/react';
 import type { confluenceMacroState } from '../services/shipgate';
-import { LoadError, Loading, Person, VerdictLozenge, call, formatDurationCompact, messageOf, relativeTime, scopeLabel } from './shared';
+import { LoadError, Loading, Person, VerdictLozenge, call, escapeJqlString, formatDurationCompact, messageOf, relativeTime, scopeLabel } from './shared';
 
 type MacroState = Awaited<ReturnType<typeof confluenceMacroState>>;
 type IssueMacroState = Extract<MacroState, { mode: 'issue' }>;
@@ -356,7 +356,7 @@ function ReleaseTrainMacroCard({
 
         <Inline space="space.150" alignBlock="center" shouldWrap>
           <Link
-            href={`/issues/?jql=${encodeURIComponent(`project = "${data.projectKey}" AND fixVersion = "${data.versionName}"`)}`}
+            href={`/issues/?jql=${encodeURIComponent(`project = "${data.projectKey}" AND fixVersion = "${escapeJqlString(data.versionName)}"`)}`}
             openNewTab
           >
             Open Fix Version in Jira

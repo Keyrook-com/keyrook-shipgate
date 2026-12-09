@@ -73,6 +73,12 @@ define('markRotated', (payload, context) =>
 define('markAllRotated', (_payload, context) =>
   shipgate.markAllFindingsRotated({ issueKey: issueKeyOf(context) }, caller(context)),
 );
+define('markRotatedEverywhere', (payload, context) =>
+  shipgate.markFindingRotatedEverywhere(
+    { issueKey: issueKeyOf(context), findingId: payload.findingId, locationRef: payload.locationRef },
+    caller(context),
+  ),
+);
 define('dismissFinding', (payload, context) =>
   shipgate.dismissFinding(
     { issueKey: issueKeyOf(context), findingId: payload.findingId, locationRef: payload.locationRef, reason: payload.reason },

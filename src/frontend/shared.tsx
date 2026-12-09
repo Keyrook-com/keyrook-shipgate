@@ -183,6 +183,7 @@ export function relativeTime(at: number, now = Date.now()): string {
 }
 
 export const formatDate = (iso: string | undefined) => (iso ? new Date(iso).toISOString().slice(0, 10) : 'unknown');
+export const escapeJqlString = (value: string) => value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 
 const VERDICT_LABEL: Record<Verdict, string> = {
   SHIP_READY: 'Ship ready',

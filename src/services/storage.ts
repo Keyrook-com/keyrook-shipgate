@@ -155,6 +155,8 @@ export const savePersonalDataReportState = (state: PersonalDataReportState) => k
 
 export const listIssueScans = (projectKey: string, max = 200) =>
   listByPrefix<IssueScanRecord>(`scan:issue:${projectKey}-`, max).then((rows) => rows.map((r) => r.value));
+export const listPageScans = (max = 200) =>
+  listByPrefix<PageScanRecord>('scan:page:', max).then((rows) => rows.map((r) => r.value));
 export const listGates = (issueOrProjectPrefix: string, max = 200) =>
   listByPrefix<GateRecord>(`gate:${issueOrProjectPrefix}`, max).then((rows) => rows.map((r) => r.value));
 export const listPending = (issueOrProjectPrefix: string, max = 200) =>

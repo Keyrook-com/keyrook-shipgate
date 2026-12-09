@@ -22,6 +22,8 @@ export interface Detector {
   readonly pattern: RegExp;
   /** Capture group that holds the secret value. */
   readonly group: number;
+  /** Optional secondary capture group (such as a DB host or key name) eligible for literal allowlist matching. */
+  readonly allowlistGroup?: number;
   /** Anchored pattern for the non-secret prefix kept visible when masking (e.g. `ghp_`). */
   readonly prefix?: RegExp;
   /** Minimum Shannon entropy (bits/char) of the secret body after the prefix. */
@@ -99,7 +101,9 @@ function genericAssignmentIsSecret(value: string): boolean {
 
 function isRealBasicAuth(encoded: string): boolean {
   try {
-    const decoded = Buffer.from(encoded, 'base64').toString('utf8');
+    const buf = Buffer.from(encoded, 'base64');
+    if (buf.toString('base64').replace(/=+$/, '') !== encoded.replace(/=+$/, '')) return false;
+    const decoded = buf.toString('utf8');
     const sep = decoded.indexOf(':');
     if (sep <= 0 || sep === decoded.length - 1) return false;
     const user = decoded.slice(0, sep);
@@ -329,6 +333,7 @@ export const DETECTORS: readonly Detector[] = [
       '([^:\\s/@\'"]{1,128}):([^@\\s\'"]{3,256})@([^\\s/:?#\'"<>]{1,253})',
     flags: 'i',
     group: 3,
+    allowlistGroup: 4,
     revealSuffix: false,
     validate: isRealDatabaseCredential,
     preview: (masked, groups) => `${groups[1] ?? ''}${groups[2] ?? ''}:${masked}@${groups[4] ?? ''}`,
@@ -627,6 +632,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `(?:^|\\n)[ \\t]{1,8}([A-Za-z0-9_.-]{0,40}?(?:secret|token|password|passwd|pwd|api[_-]?key|apikey|dsn|database[_-]?url|auth|dockerconfigjson|private[_-]?key|client[_-]?secret|access[_-]?key)[A-Za-z0-9_.-]{0,24})\\s{0,2}:\\s{1,4}["']?([A-Za-z0-9+/]{20,400}={0,2})["']?(?=[ \\t]*(?:#[^\\n]*)?(?:\\n|$))`,
     flags: 'i',
     group: 2,
+    allowlistGroup: 1,
     priority: 18,
     revealSuffix: false,
     validate: isDecodedK8sSecret,
@@ -640,6 +646,7 @@ export const DETECTORS: readonly Detector[] = [
     source: `[?&]((?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?token|secret[_-]?key))=([A-Za-z0-9._~%+/=-]{16,160})(?![A-Za-z0-9._~%+/=-])`,
     flags: 'i',
     group: 2,
+    allowlistGroup: 1,
     priority: 40,
     minEntropy: 3.4,
     revealSuffix: false,
@@ -670,6 +677,7 @@ export const DETECTORS: readonly Detector[] = [
       '([^\\s"\'`,;<>]{12,200})',
     flags: 'i',
     group: 2,
+    allowlistGroup: 1,
     priority: 100,
     minEntropy: 3.2,
     revealSuffix: false,

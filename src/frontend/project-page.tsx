@@ -60,6 +60,7 @@ import {
   SeverityLozenge,
   VerdictLozenge,
   call,
+  escapeJqlString,
   flag,
   formatDurationCompact,
   inputValue,
@@ -1131,7 +1132,7 @@ function ReleasesTab({
               <Code>{`${projectKey}@${report.versionName}`}</Code>.
             </Text>
             <Link
-              href={`/issues/?jql=${encodeURIComponent(`project = "${projectKey}" AND fixVersion = "${report.versionName}"`)}`}
+              href={`/issues/?jql=${encodeURIComponent(`project = "${projectKey}" AND fixVersion = "${escapeJqlString(report.versionName)}"`)}`}
               openNewTab
             >
               Open Fix Version in Jira (JQL)

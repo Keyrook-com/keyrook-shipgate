@@ -248,8 +248,9 @@ export function buildReleaseTrainAttestation(input: {
     },
   };
 
+  const safeVersion = report.versionName.replace(/[\r\n|`]+/g, ' ').trim();
   const lines: string[] = [
-    `### Keyrook ShipGate Release Train Readiness: ${report.projectKey} @ ${report.versionName}`,
+    `### Keyrook ShipGate Release Train Readiness: ${report.projectKey} @ ${safeVersion}`,
     '',
     `- **Release Verdict:** \`${report.verdict}\` (**${report.readinessScore} / 100** average Ship Confidence)`,
     `- **Work Items:** ${report.counts.shipReady}/${report.totalIssues} Ship ready · ${report.counts.needsSignoff} needs sign-off · ${report.counts.blockedSecrets} blocked by secrets · ${report.counts.blockedDependency} blocked by dependencies`,

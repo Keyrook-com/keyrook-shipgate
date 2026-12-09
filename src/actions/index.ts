@@ -98,6 +98,7 @@ const gateInput = (payload: ActionPayload) => ({
   issueKey: issueKeyFrom(payload),
   gateId: payload?.gateId,
   receipt: payload?.receipt,
+  scope: payload?.scope,
 });
 
 export const verifyReleaseGate = (payload: ActionPayload, context: unknown) =>
@@ -200,6 +201,10 @@ export const evaluateReleaseVersion = (payload: ActionPayload, context: unknown)
         report.verdict === 'GO'
           ? null
           : `Review blocked or unsigned work items in Jira (${report.projectKey} -> ShipGate -> Release trains -> ${report.versionName}).`,
+      trustBoundary: {
+        untrustedFields: ['versionName', 'items'],
+        humanApprovalExcludedFromMcp: true,
+      },
       items: report.items.map((i) => ({
         issueKey: i.issueKey,
         verdict: i.verdict,

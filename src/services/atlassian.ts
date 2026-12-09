@@ -234,6 +234,17 @@ export async function listProjects(principal: Principal): Promise<Array<{ key: s
     .map((p) => ({ key: p.key, name: p.name }));
 }
 
+/** True when the current user has permission to browse a Jira project (guards KVS-backed project reads). */
+export async function currentUserCanBrowseProject(projectKey: string): Promise<boolean> {
+  const result = await call<{ permissions?: Record<string, { havePermission?: boolean }> }>(
+    'jira',
+    'user',
+    'Check project visibility',
+    route`/rest/api/3/mypermissions?projectKey=${projectKey}&permissions=BROWSE_PROJECTS`,
+  );
+  return Boolean(result.permissions?.BROWSE_PROJECTS?.havePermission);
+}
+
 /** True when the current user is a project admin or Jira admin (allowed to approve/revoke gates). */
 export async function currentUserCanApprove(projectKey: string): Promise<boolean> {
   const result = await call<{ permissions?: Record<string, { havePermission?: boolean }> }>(

@@ -7,7 +7,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { cloudIdFrom, confluencePageAri, jiraIssueAri, projectKeyOf, userAri } from '../core/ari';
 import { buildIssueAttestation, buildProjectAttestation, type ReleaseAttestation } from '../core/attestation';
 import { verifyAuditChain } from '../core/audit';
+import { computeFindingBlastRadius, detectPromptInjectionSignals, type FindingBlastRadius } from '../core/blast-radius';
 import { assessRelease, computeContextHash, type OpenFinding, type ShipAssessment, type Verdict } from '../core/context-engine';
+import { constantTimeEqual } from '../core/crypto-utils';
 import {
   EMPTY_SIGNALS,
   applyConfluencePageMetadata,
@@ -37,16 +39,20 @@ import {
   VERDICT_MESSAGES,
   approveGate as signGate,
   createPendingGate,
+  describeContextDrift,
   encodeReceipt,
   decodeReceipt,
   gateCheckSteps,
+  isGateScope,
   isIssueKey,
   revokeGate as killGate,
   validateGateRequest,
   verifyGate,
   verifyReceiptSignature,
+  type DriftDetails,
   type GateCheck,
   type GateRecord,
+  type GateScope,
   type GateVerdict,
   type PendingGate,
 } from '../core/gate-engine';
@@ -427,6 +433,9 @@ export interface Evaluation {
   issue: { key: string; summary: string; status: string; assigneeAccountId: string | null; projectKey: string };
   assessment: ShipAssessment;
   findings: StoredFinding[];
+  blastRadius: Record<string, FindingBlastRadius>;
+  unresolvedBlockerKeys: string[];
+  promptInjectionWarnings: string[];
   docs: DocView[];
   pullRequests: PullRequestRef[];
   ownerWorkload: OwnerWorkload | null;
@@ -434,6 +443,61 @@ export interface Evaluation {
   pending: PendingGate[];
   policy: ProjectPolicy;
   evaluatedAt: number;
+}
+
+/**
+ * Computes permission-filtered zero-knowledge blast radius for open findings
+ * using keyed HMAC fingerprints (never raw secrets). Only runs when at least
+ * one open finding exists and a signed-in user is viewing/querying.
+ */
+async function computeAccessibleBlastRadius(
+  projectKey: string,
+  openList: readonly StoredFinding[],
+  caller: Caller,
+): Promise<Record<string, FindingBlastRadius>> {
+  if (openList.length === 0 || caller.principal !== 'user') return {};
+  const [issueScans, pageScans] = await Promise.all([
+    store.listIssueScans(projectKey).catch(() => []),
+    store.listPageScans().catch(() => []),
+  ]);
+
+  const rawByFinding = new Map<string, FindingBlastRadius>();
+  const candidateIssues = new Set<string>();
+  const candidatePages = new Set<string>();
+
+  for (const f of openList) {
+    const radius = computeFindingBlastRadius(f, issueScans, pageScans);
+    if (radius.totalLocations <= 1) continue;
+    rawByFinding.set(f.id, radius);
+    for (const hit of radius.otherIssues.slice(0, 8)) candidateIssues.add(hit.issueKey);
+    for (const hit of radius.otherPages.slice(0, 5)) candidatePages.add(hit.pageId);
+  }
+  if (rawByFinding.size === 0) return {};
+
+  const allowedIssues = new Set<string>();
+  const allowedPages = new Set<string>();
+  await Promise.all([
+    ...[...candidateIssues].slice(0, 10).map(async (key) => {
+      const ok = await atl.getIssue('user', key).then(() => true).catch(() => false);
+      if (ok) allowedIssues.add(key);
+    }),
+    ...[...candidatePages].slice(0, 6).map(async (pageId) => {
+      const ok = await atl.getConfluencePage('user', pageId).then(() => true).catch(() => false);
+      if (ok) allowedPages.add(pageId);
+    }),
+  ]);
+
+  const out: Record<string, FindingBlastRadius> = {};
+  for (const [findingId, raw] of rawByFinding) {
+    const otherIssues = raw.otherIssues.filter((h) => allowedIssues.has(h.issueKey));
+    const otherPages = raw.otherPages.filter((h) => allowedPages.has(h.pageId));
+    const totalLocations = 1 + otherIssues.length + otherPages.length;
+    if (totalLocations <= 1) continue;
+    const openLocations =
+      1 + otherIssues.filter((h) => h.status === 'OPEN').length + otherPages.filter((h) => h.status === 'OPEN').length;
+    out[findingId] = { totalLocations, openLocations, otherIssues, otherPages };
+  }
+  return out;
 }
 
 export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Date.now()): Promise<Evaluation> {
@@ -444,14 +508,16 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
   if (scan.newFindings.length > 0) await flagIssue(scan, caller.accountId || 'app', now);
   const context = await gatherContext(issue, caller, now, policy.allowlist);
   const allFindings = [...record.findings, ...context.pageScans.flatMap((p) => p.findings)];
-  const open: OpenFinding[] = openFindings(allFindings).map((f) => ({ id: f.id, ruleId: f.ruleId, severity: f.severity, location: f.location }));
+  const openStored = openFindings(allFindings);
+  const open: OpenFinding[] = openStored.map((f) => ({ id: f.id, ruleId: f.ruleId, severity: f.severity, location: f.location }));
   const unresolved = context.signals.blockers.filter((b) => b.statusCategory !== 'done').map((b) => b.key);
   const contextHash = computeContextHash({ issueKey: issue.key, openFindings: open, unresolvedBlockerKeys: unresolved });
 
   const gateKey = await store.derivedKey('gate-signing');
-  const [gates, pending] = await Promise.all([
+  const [gates, pending, blastRadius] = await Promise.all([
     store.listGates(`${issue.key}:`),
     store.listPending(`${issue.key}:`),
+    computeAccessibleBlastRadius(record.projectKey, openStored, caller),
   ]);
   const gateViews: GateStatusView[] = gates
     .map((gate) => {
@@ -472,6 +538,12 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
     now,
   }, toShipPolicy(policy));
 
+  const promptInjectionWarnings = detectPromptInjectionSignals([
+    issue.fields.summary,
+    adfToText(issue.fields.description),
+    ...context.docs.map((d) => d.title),
+  ]);
+
   await syncIssueProperty(issue.key, assessment, open.length, activeValidGates, now);
   await syncAlertLabel(issue, open, policy);
 
@@ -485,6 +557,9 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
     },
     assessment,
     findings: allFindings.map(withCurrentRemediation),
+    blastRadius,
+    unresolvedBlockerKeys: unresolved,
+    promptInjectionWarnings,
     docs: context.docs,
     pullRequests: context.signals.pullRequests,
     ownerWorkload: context.ownerWorkload,
@@ -597,6 +672,7 @@ export async function approveGate(input: unknown, caller: Caller, now = Date.now
     throw new ShipGateError('BLOCKED', `Cannot approve while the work item is ${verdict}: ${evaluation.assessment.reasons[0] ?? ''}`);
   }
 
+  const openAtApproval = openFindings(evaluation.findings);
   const gate = signGate(
     {
       request: validated.value,
@@ -605,6 +681,10 @@ export async function approveGate(input: unknown, caller: Caller, now = Date.now
       contextHash: evaluation.assessment.contextHash,
       now,
       ...(pending ? { requestedBy: pending.requestedBy } : {}),
+      approvedSnapshot: {
+        findingIds: openAtApproval.map((f) => f.id),
+        blockerKeys: evaluation.unresolvedBlockerKeys,
+      },
     },
     await store.derivedKey('gate-signing'),
   );
@@ -625,12 +705,16 @@ export async function approveGate(input: unknown, caller: Caller, now = Date.now
     },
   });
   const activeCount = evaluation.gates.filter((g) => g.check.valid).length + 1;
-  const postScore = Math.min(100, evaluation.assessment.score + (evaluation.gates.some((g) => g.check.valid) ? 0 : 10));
+  // Recompute exact post-approval score (handles clamped score = 0 edge cases with multiple Medium findings).
+  const nonSignoffDelta = evaluation.assessment.factors
+    .filter((f) => f.id !== 'signoff')
+    .reduce((sum, f) => sum + f.delta, 0);
+  const postScore = Math.max(0, Math.min(100, 100 + nonSignoffDelta));
   const postVerdict: Verdict = postScore >= evaluation.policy.minShipScore ? 'SHIP_READY' : 'NEEDS_SIGNOFF';
   await syncIssueProperty(
     issueKey,
     { ...evaluation.assessment, score: postScore, verdict: postVerdict },
-    openFindings(evaluation.findings).length,
+    openAtApproval.length,
     activeCount,
     now,
   );
@@ -643,28 +727,51 @@ async function loadGate(issueKey: string, gateId: string): Promise<GateRecord> {
   return gate;
 }
 
-/** Resolves a gate from either (issueKey, gateId) or a portable receipt. */
-async function resolveGate(input: Record<string, unknown>): Promise<GateRecord> {
-  if (typeof input.receipt === 'string' && input.receipt.length > 0) {
-    const decoded = decodeReceipt(input.receipt);
+/** Resolves a gate from either (issueKey, gateId) or a portable receipt after enforcing Jira read access. */
+async function resolveGate(input: Record<string, unknown>, caller: Caller): Promise<{ gate: GateRecord; expectedIssueKey?: string }> {
+  if (typeof input.receipt === 'string' && input.receipt.trim().length > 0) {
+    const decoded = decodeReceipt(input.receipt.trim());
     if (!decoded) throw new ShipGateError('INVALID_INPUT', 'Receipt is malformed');
+    const explicitIssueKey = typeof input.issueKey === 'string' && input.issueKey.trim() ? requireIssueKey(input.issueKey.trim().toUpperCase()) : undefined;
+    // Enforce Jira read permission before checking KVS to prevent gate existence probing across private issues.
+    await guarded(
+      () => atl.getIssue(caller.principal, decoded.claims.issueKey),
+      `Work item ${decoded.claims.issueKey} was not found or you cannot see it`,
+    );
     const gate = await loadGate(decoded.claims.issueKey, decoded.claims.gateId);
-    if (gate.signature !== decoded.signature) throw new ShipGateError('INVALID_INPUT', 'Receipt does not match the stored gate');
-    return gate;
+    if (!constantTimeEqual(gate.signature, decoded.signature)) {
+      throw new ShipGateError('INVALID_INPUT', 'Receipt does not match the stored gate');
+    }
+    return { gate, ...(explicitIssueKey ? { expectedIssueKey: explicitIssueKey } : {}) };
   }
   const issueKey = requireIssueKey(input.issueKey);
   if (typeof input.gateId !== 'string' || !input.gateId) throw new ShipGateError('INVALID_INPUT', 'gateId or receipt is required');
-  return loadGate(issueKey, input.gateId);
+  await guarded(() => atl.getIssue(caller.principal, issueKey), `Work item ${issueKey} was not found or you cannot see it`);
+  return { gate: await loadGate(issueKey, input.gateId), expectedIssueKey: issueKey };
 }
 
 export async function checkGate(input: unknown, caller: Caller, options: { consume: boolean }, now = Date.now()) {
   requireUser(caller);
   const source = (input ?? {}) as Record<string, unknown>;
-  let gate = await resolveGate(source);
+  let expectedScope: GateScope | undefined;
+  if (source.scope !== undefined && source.scope !== null && source.scope !== '') {
+    if (!isGateScope(source.scope)) {
+      throw new ShipGateError('INVALID_INPUT', 'scope must be one of: staging-deploy, prod-release, agent-pr-merge');
+    }
+    expectedScope = source.scope;
+  }
+  const resolved = await resolveGate(source, caller);
+  let gate = resolved.gate;
   const issueKey = gate.claims.issueKey;
   const evaluation = await evaluate(issueKey, caller, now);
   const key = await store.derivedKey('gate-signing');
-  const verifyOptions = { key, now, currentContextHash: evaluation.assessment.contextHash };
+  const verifyOptions = {
+    key,
+    now,
+    currentContextHash: evaluation.assessment.contextHash,
+    ...(resolved.expectedIssueKey ? { expectedIssueKey: resolved.expectedIssueKey } : {}),
+    ...(expectedScope ? { expectedScope } : {}),
+  };
   let check = verifyGate(gate, verifyOptions);
 
   if (check.valid && options.consume) {
@@ -687,18 +794,32 @@ export async function checkGate(input: unknown, caller: Caller, options: { consu
     }
   }
 
+  const drift =
+    check.verdict === 'DRIFT_DETECTED'
+      ? describeContextDrift(gate.approvedSnapshot, {
+          openFindings: openFindings(evaluation.findings),
+          unresolvedBlockerKeys: evaluation.unresolvedBlockerKeys,
+        })
+      : null;
+
   await store.recordAudit(evaluation.issue.projectKey, {
     at: now,
     type: !check.valid ? 'GATE_REJECTED' : options.consume ? 'GATE_CONSUMED' : 'GATE_VERIFIED',
     actor: caller.accountId,
     issueKey,
     gateId: gate.claims.gateId,
-    detail: { verdict: check.verdict, remainingUses: check.remainingUses, via: caller.via },
+    detail: {
+      verdict: check.verdict,
+      remainingUses: check.remainingUses,
+      ...(expectedScope ? { expectedScope } : {}),
+      via: caller.via,
+    },
   });
   return {
     allowed: check.valid,
     verdict: check.verdict,
     message: check.message,
+    ...(drift ? { drift } : {}),
     remainingUses: check.remainingUses,
     expiresInMinutes: Math.max(0, Math.floor(check.expiresInMs / 60_000)),
     gate: toGateView(gate, now),
@@ -709,7 +830,10 @@ export async function checkGate(input: unknown, caller: Caller, options: { consu
 export async function revokeGate(input: unknown, caller: Caller, now = Date.now()) {
   requireUser(caller);
   const source = (input ?? {}) as Record<string, unknown>;
-  const gate = await resolveGate(source);
+  const { gate, expectedIssueKey } = await resolveGate(source, caller);
+  if (expectedIssueKey && expectedIssueKey !== gate.claims.issueKey) {
+    throw new ShipGateError('INVALID_INPUT', 'Receipt was approved for a different work item');
+  }
   const projectKey = projectKeyOf(gate.claims.issueKey);
   const isApprover = gate.claims.approverAccountId === caller.accountId;
   if (!isApprover && !(await atl.currentUserCanApprove(projectKey).catch(() => false))) {
@@ -767,6 +891,7 @@ export interface GateInspection {
   valid: boolean;
   message: string;
   explanation: string;
+  drift?: DriftDetails;
   steps: ReturnType<typeof gateCheckSteps>;
   remainingUses: number | null;
   expiresInMinutes: number | null;
@@ -777,9 +902,7 @@ export interface GateInspection {
 /**
  * Checks a gate of the work item in view, by gate id or by pasted receipt, without
  * using it. The work item is rescanned first, so a secret pasted after approval
- * shows up as DRIFT_DETECTED right away. A receipt is checked against its own
- * signature and against the stored gate, so an edited receipt reports
- * INVALID_SIGNATURE. Every check is audited, like verify-release-gate.
+ * shows up as DRIFT_DETECTED right away with an explainable diff.
  */
 export async function inspectGate(input: unknown, caller: Caller, now = Date.now()): Promise<GateInspection> {
   requireUser(caller);
@@ -788,8 +911,10 @@ export async function inspectGate(input: unknown, caller: Caller, now = Date.now
   const receipt = typeof source.receipt === 'string' ? source.receipt.trim() : '';
   const projectKey = projectKeyOf(issueKey);
   const key = await store.derivedKey('gate-signing');
+  // Enforce Jira read permission before checking KVS or verifying receipts.
+  await guarded(() => atl.getIssue('user', issueKey), `Work item ${issueKey} was not found or you cannot see it`);
 
-  const report = async (verdict: GateVerdict, gate: GateRecord | null, check?: GateCheck): Promise<GateInspection> => {
+  const report = async (verdict: GateVerdict, gate: GateRecord | null, check?: GateCheck, drift?: DriftDetails): Promise<GateInspection> => {
     await store.recordAudit(projectKey, {
       at: now,
       type: verdict === 'VALID' ? 'GATE_VERIFIED' : 'GATE_REJECTED',
@@ -805,6 +930,7 @@ export async function inspectGate(input: unknown, caller: Caller, now = Date.now
       valid: verdict === 'VALID',
       message: check?.message ?? VERDICT_MESSAGES[verdict],
       explanation: VERDICT_EXPLANATIONS[verdict],
+      ...(drift ? { drift } : {}),
       steps: gateCheckSteps(verdict, { signatureChecked: !gate?.erasedAt }),
       remainingUses: check ? check.remainingUses : null,
       expiresInMinutes: check ? Math.max(0, Math.floor(check.expiresInMs / 60_000)) : null,
@@ -822,7 +948,7 @@ export async function inspectGate(input: unknown, caller: Caller, now = Date.now
     if (decoded.claims.issueKey !== issueKey) return report('ISSUE_MISMATCH', null);
     const stored = await store.getGate(issueKey, decoded.claims.gateId);
     if (!stored) throw new ShipGateError('NOT_FOUND', 'No gate on this work item matches that receipt');
-    if (stored.signature !== decoded.signature) return report('INVALID_SIGNATURE', null);
+    if (!constantTimeEqual(stored.signature, decoded.signature)) return report('INVALID_SIGNATURE', null);
     gate = stored;
   } else {
     if (typeof source.gateId !== 'string' || !source.gateId) throw new ShipGateError('INVALID_INPUT', 'gateId or receipt is required');
@@ -831,7 +957,14 @@ export async function inspectGate(input: unknown, caller: Caller, now = Date.now
 
   const evaluation = await evaluate(issueKey, caller, now);
   const check = verifyGate(gate, { key, now, currentContextHash: evaluation.assessment.contextHash, expectedIssueKey: issueKey });
-  return report(check.verdict, gate, check);
+  const drift =
+    check.verdict === 'DRIFT_DETECTED'
+      ? describeContextDrift(gate.approvedSnapshot, {
+          openFindings: openFindings(evaluation.findings),
+          unresolvedBlockerKeys: evaluation.unresolvedBlockerKeys,
+        })
+      : undefined;
+  return report(check.verdict, gate, check, drift);
 }
 
 // ───────────────────────── Findings lifecycle ─────────────────────────
@@ -864,6 +997,10 @@ export async function markFindingRotated(input: unknown, caller: Caller, now = D
   } else {
     const pageId = typeof source.locationRef === 'string' ? source.locationRef : '';
     if (!/^\d{1,20}$/.test(pageId)) throw new ShipGateError('NOT_FOUND', 'Open finding not found');
+    // Verify the Confluence page is actually linked to this work item (prevents cross-project tampering).
+    const remoteLinks = await atl.getRemoteLinks('user', issueKey).catch(() => []);
+    const linkedIds = new Set(parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS).map((d) => d.pageId));
+    if (!linkedIds.has(pageId)) throw new ShipGateError('NOT_FOUND', 'Open finding not found on this work item or its linked pages');
     await guarded(() => atl.getConfluencePage('user', pageId), `Page ${pageId} was not found or you cannot see it`);
     const page = await store.getPageScan(pageId);
     const result = markRotated(page?.findings ?? [], findingId, caller.accountId, now);
@@ -873,6 +1010,103 @@ export async function markFindingRotated(input: unknown, caller: Caller, now = D
   await store.recordAudit(projectKeyOf(issueKey), { at: now, type: 'SECRET_ROTATED', actor: caller.accountId, issueKey, detail: { findingId } });
   await syncIssuePropertyFromStored(issueKey, now);
   return { rotated: true };
+}
+
+/**
+ * Zero-knowledge blast-radius rotation: marks EVERY accessible open finding
+ * sharing the same keyed HMAC fingerprint rotated across the project's Jira
+ * work items and Confluence pages in one audited operation.
+ */
+export async function markFindingRotatedEverywhere(input: unknown, caller: Caller, now = Date.now()) {
+  requireUser(caller);
+  const source = (input ?? {}) as Record<string, unknown>;
+  const findingId = typeof source.findingId === 'string' ? source.findingId : '';
+  if (!findingId) throw new ShipGateError('INVALID_INPUT', 'findingId is required');
+  const issueKey = requireIssueKey(source.issueKey);
+  const projectKey = projectKeyOf(issueKey);
+  await guarded(() => atl.getIssue('user', issueKey), `Work item ${issueKey} was not found or you cannot see it`);
+
+  const record = await store.getIssueScan(issueKey);
+  let target = record?.findings.find((f) => f.id === findingId);
+  if (!target) {
+    const pageId = typeof source.locationRef === 'string' ? source.locationRef : '';
+    if (!/^\d{1,20}$/.test(pageId)) throw new ShipGateError('NOT_FOUND', 'Open finding not found');
+    const remoteLinks = await atl.getRemoteLinks('user', issueKey).catch(() => []);
+    const linkedIds = new Set(parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS).map((d) => d.pageId));
+    if (!linkedIds.has(pageId)) throw new ShipGateError('NOT_FOUND', 'Open finding not found on this work item or its linked pages');
+    await guarded(() => atl.getConfluencePage('user', pageId), `Page ${pageId} was not found or you cannot see it`);
+    const page = await store.getPageScan(pageId);
+    target = page?.findings.find((f) => f.id === findingId);
+  }
+  if (!target) throw new ShipGateError('NOT_FOUND', 'Open finding not found');
+
+  const fingerprint = target.fingerprint;
+  const [issueScans, pageScans] = await Promise.all([store.listIssueScans(projectKey), store.listPageScans()]);
+  const rotatedIssues: string[] = [];
+  const rotatedPages: string[] = [];
+  let count = 0;
+
+  for (const scan of issueScans) {
+    const matches = scan.findings.filter((f) => f.fingerprint === fingerprint && f.status === 'OPEN');
+    if (matches.length === 0) continue;
+    const canRead = scan.issueKey === issueKey || (await atl.getIssue('user', scan.issueKey).then(() => true).catch(() => false));
+    if (!canRead) continue;
+    let nextFindings = scan.findings;
+    let changed = false;
+    for (const m of matches) {
+      const res = markRotated(nextFindings, m.id, caller.accountId, now);
+      if (res.changed) {
+        nextFindings = res.findings;
+        count += 1;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await store.saveIssueScan({ ...scan, findings: nextFindings });
+      rotatedIssues.push(scan.issueKey);
+    }
+  }
+
+  for (const page of pageScans) {
+    const matches = page.findings.filter((f) => f.fingerprint === fingerprint && f.status === 'OPEN');
+    if (matches.length === 0) continue;
+    const canRead = await atl.getConfluencePage('user', page.pageId).then(() => true).catch(() => false);
+    if (!canRead) continue;
+    let nextFindings = page.findings;
+    let changed = false;
+    for (const m of matches) {
+      const res = markRotated(nextFindings, m.id, caller.accountId, now);
+      if (res.changed) {
+        nextFindings = res.findings;
+        count += 1;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await store.savePageScan({ ...page, findings: nextFindings });
+      rotatedPages.push(page.pageId);
+    }
+  }
+
+  if (count === 0) throw new ShipGateError('CONFLICT', 'Finding is already marked rotated across all accessible locations');
+
+  await store.recordAudit(projectKey, {
+    at: now,
+    type: 'SECRET_ROTATED',
+    actor: caller.accountId,
+    issueKey,
+    detail: {
+      findingId,
+      blastRadius: true,
+      count,
+      issues: rotatedIssues.slice(0, 10).join(','),
+      pages: rotatedPages.slice(0, 10).join(','),
+    },
+  });
+  await Promise.all(
+    [...new Set([issueKey, ...rotatedIssues])].map((key) => syncIssuePropertyFromStored(key, now)),
+  );
+  return { rotated: true, count, issuesRotated: rotatedIssues, pagesRotated: rotatedPages };
 }
 
 /**
@@ -984,6 +1218,10 @@ export async function dismissFinding(input: unknown, caller: Caller, now = Date.
   } else {
     const pageId = typeof source.locationRef === 'string' ? source.locationRef : '';
     if (!/^\d{1,20}$/.test(pageId)) throw new ShipGateError('NOT_FOUND', 'Open finding not found');
+    // Verify the Confluence page is actually linked to this work item before applying this project's admin role.
+    const remoteLinks = await atl.getRemoteLinks('user', issueKey).catch(() => []);
+    const linkedIds = new Set(parseJiraRemoteLinks(remoteLinks).slice(0, MAX_LINKED_DOCS).map((d) => d.pageId));
+    if (!linkedIds.has(pageId)) throw new ShipGateError('NOT_FOUND', 'Open finding not found on this work item or its linked pages');
     await guarded(() => atl.getConfluencePage('user', pageId), `Page ${pageId} was not found or you cannot see it`);
     const page = await store.getPageScan(pageId);
     const pageMatch = page?.findings.find((f) => f.id === findingId);
@@ -1032,6 +1270,9 @@ export async function postSanitizedComment(input: unknown, caller: Caller, now =
 export async function projectOverview(projectKey: string, caller: Caller, now = Date.now()) {
   requireUser(caller);
   requireProjectKey(projectKey);
+  if (!(await atl.currentUserCanBrowseProject(projectKey).catch(() => false))) {
+    throw new ShipGateError('NOT_FOUND', `Project ${projectKey} was not found or you cannot see it`);
+  }
   const [scans, gates, pending, audit, storedPolicy] = await Promise.all([
     store.listIssueScans(projectKey),
     store.listGates(`${projectKey}-`),

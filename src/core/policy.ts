@@ -13,6 +13,60 @@ export const MAX_ALLOWLIST_ENTRIES = 10;
 export const MIN_ALLOWLIST_LENGTH = 4;
 export const MAX_ALLOWLIST_LENGTH = 48;
 
+/** Generic tokens or real provider prefixes that would silently disable detectors if allowlisted. */
+const UNSAFE_ALLOWLIST_ENTRIES = new Set([
+  'ghp_',
+  'gho_',
+  'ghu_',
+  'ghs_',
+  'ghr_',
+  'github_pat_',
+  'glpat-',
+  'akia',
+  'asia',
+  'abia',
+  'acca',
+  'sk_live',
+  'sk_live_',
+  'rk_live',
+  'rk_live_',
+  'sk_test',
+  'sk_test_',
+  'sk-proj',
+  'sk-ant',
+  'xoxb',
+  'xoxp',
+  'xoxa',
+  'xapp',
+  'atatt3',
+  'atbb',
+  'aiza',
+  'gocspx',
+  'npm_',
+  'pypi-',
+  'whsec_',
+  'sntrys_',
+  'sntryu_',
+  'http',
+  'https',
+  'http://',
+  'https://',
+  'bearer',
+  'basic',
+  'secret',
+  'token',
+  'password',
+  'passwd',
+  'apikey',
+  'api_key',
+  'private',
+  'auth',
+]);
+
+export function isUnsafeAllowlistEntry(entry: string): boolean {
+  return UNSAFE_ALLOWLIST_ENTRIES.has(entry.trim().toLowerCase());
+}
+
 /** The choices the project page offers. Sent to the UI so it never imports scoring code. */
 export const POLICY_OPTIONS = Object.freeze({
   minShipScore: MIN_SHIP_SCORE_OPTIONS,
@@ -82,6 +136,7 @@ function sanitizeAllowlist(input: unknown): string[] {
     if (typeof raw !== 'string') continue;
     const trimmed = raw.trim();
     if (trimmed.length < MIN_ALLOWLIST_LENGTH || trimmed.length > MAX_ALLOWLIST_LENGTH) continue;
+    if (isUnsafeAllowlistEntry(trimmed)) continue;
     const key = trimmed.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -123,6 +178,10 @@ export function validateProjectPolicy(input: unknown): { ok: true; value: Projec
         if (!trimmed) continue;
         if (trimmed.length < MIN_ALLOWLIST_LENGTH || trimmed.length > MAX_ALLOWLIST_LENGTH) {
           errors.push(`allowlist entries must be ${MIN_ALLOWLIST_LENGTH} to ${MAX_ALLOWLIST_LENGTH} characters long`);
+          break;
+        }
+        if (isUnsafeAllowlistEntry(trimmed)) {
+          errors.push(`"${trimmed}" is too broad or matches a real credential prefix; use a specific internal host or fixture prefix`);
           break;
         }
         const key = trimmed.toLowerCase();

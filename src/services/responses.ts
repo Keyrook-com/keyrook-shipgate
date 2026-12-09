@@ -112,16 +112,36 @@ export function evaluationForAgents(evaluation: Evaluation) {
     factors: evaluation.assessment.factors.map((f) => ({ label: f.label, delta: f.delta, detail: f.detail })),
     secrets: {
       open: evaluation.assessment.counts.findings,
-      items: open.slice(0, 10).map((f) => ({
-        rule: f.ruleName,
-        severity: f.severity,
-        maskedPreview: f.maskedPreview,
-        where: LOCATION_LABEL[f.location.kind] ?? f.location.kind,
-        firstSeen: new Date(f.firstSeenAt).toISOString(),
-        howToFix: f.remediation,
-      })),
+      items: open.slice(0, 10).map((f) => {
+        const radius = evaluation.blastRadius[f.id];
+        return {
+          rule: f.ruleName,
+          severity: f.severity,
+          maskedPreview: f.maskedPreview,
+          where: LOCATION_LABEL[f.location.kind] ?? f.location.kind,
+          firstSeen: new Date(f.firstSeenAt).toISOString(),
+          howToFix: f.remediation,
+          ...(radius
+            ? {
+                blastRadius: {
+                  totalLocations: radius.totalLocations,
+                  openLocations: radius.openLocations,
+                  otherIssues: radius.otherIssues.map((h) => h.issueKey),
+                  otherPages: radius.otherPages.map((p) => p.title),
+                },
+              }
+            : {}),
+        };
+      }),
       afterRotating: ROTATE_STEP,
       note: 'Values are masked; ShipGate never stores or returns raw secrets.',
+    },
+    trustBoundary: {
+      untrustedFields: ['summary', 'linkedDocs.title'],
+      humanApprovalExcludedFromMcp: true,
+      ...(evaluation.promptInjectionWarnings.length > 0
+        ? { promptInjectionWarnings: evaluation.promptInjectionWarnings }
+        : {}),
     },
     blockers: evaluation.assessment.counts.unresolvedBlockers,
     linkedDocs: evaluation.docs.map((d) => ({

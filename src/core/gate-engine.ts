@@ -38,11 +38,18 @@ export interface GateClaims {
   maxUses: number;
 }
 
+export interface ApprovedContextSnapshot {
+  findingIds: string[];
+  blockerKeys: string[];
+}
+
 export interface GateRecord {
   claims: GateClaims;
   signature: string;
   usesConsumed: number;
   requestedBy?: string;
+  /** Zero-secret snapshot of open finding ids & unresolved blockers at approval time, used to explain DRIFT_DETECTED. */
+  approvedSnapshot?: ApprovedContextSnapshot;
   revocation?: { at: number; by: string; reason: string };
   /**
    * Set when a closed approver's account ID was erased from the claims (see core/personal-data.ts).
@@ -166,6 +173,7 @@ export function approveGate(
     now: number;
     requestedBy?: string;
     requireSeparateApprover?: boolean;
+    approvedSnapshot?: ApprovedContextSnapshot;
   },
   key: string,
 ): GateRecord {
@@ -192,7 +200,77 @@ export function approveGate(
     signature: signClaims(claims, key),
     usesConsumed: 0,
     ...(params.requestedBy ? { requestedBy: params.requestedBy } : {}),
+    ...(params.approvedSnapshot
+      ? {
+          approvedSnapshot: {
+            findingIds: [...new Set(params.approvedSnapshot.findingIds)].sort(),
+            blockerKeys: [...new Set(params.approvedSnapshot.blockerKeys)].sort(),
+          },
+        }
+      : {}),
   };
+}
+
+export interface DriftDetails {
+  addedSecrets: Array<{ id: string; ruleName: string; severity: string; where: string }>;
+  resolvedFindingIds: string[];
+  addedBlockers: string[];
+  resolvedBlockers: string[];
+  summary: string[];
+}
+
+/** Explains exactly what changed between gate approval and the current live context (zero raw secrets). */
+export function describeContextDrift(
+  snapshot: ApprovedContextSnapshot | undefined,
+  current: {
+    openFindings: ReadonlyArray<{ id: string; ruleName: string; severity: string; location: { kind: string; ref: string } }>;
+    unresolvedBlockerKeys: readonly string[];
+  },
+): DriftDetails {
+  if (!snapshot) {
+    return {
+      addedSecrets: [],
+      resolvedFindingIds: [],
+      addedBlockers: [],
+      resolvedBlockers: [],
+      summary: ['Risk context changed since approval (approved before drift snapshots were recorded); a lead must re-approve.'],
+    };
+  }
+  const prevFindings = new Set(snapshot.findingIds);
+  const currFindingIds = new Set(current.openFindings.map((f) => f.id));
+  const prevBlockers = new Set(snapshot.blockerKeys);
+  const currBlockers = new Set(current.unresolvedBlockerKeys);
+
+  const addedSecrets = current.openFindings
+    .filter((f) => !prevFindings.has(f.id))
+    .map((f) => ({ id: f.id, ruleName: f.ruleName, severity: f.severity, where: `${f.location.kind}:${f.location.ref}` }));
+  const resolvedFindingIds = snapshot.findingIds.filter((id) => !currFindingIds.has(id));
+  const addedBlockers = [...currBlockers].filter((k) => !prevBlockers.has(k)).sort();
+  const resolvedBlockers = [...prevBlockers].filter((k) => !currBlockers.has(k)).sort();
+
+  const summary: string[] = [];
+  if (addedSecrets.length > 0) {
+    const names = addedSecrets
+      .slice(0, 3)
+      .map((s) => `${s.ruleName} (${s.severity})`)
+      .join(', ');
+    summary.push(
+      `+${addedSecrets.length} new leaked secret${addedSecrets.length === 1 ? '' : 's'} detected after approval: ${names}${addedSecrets.length > 3 ? `, and ${addedSecrets.length - 3} more` : ''}`,
+    );
+  }
+  if (addedBlockers.length > 0) {
+    summary.push(`+${addedBlockers.length} new unresolved blocker${addedBlockers.length === 1 ? '' : 's'} added after approval: ${addedBlockers.join(', ')}`);
+  }
+  if (resolvedFindingIds.length > 0) {
+    summary.push(`-${resolvedFindingIds.length} open finding${resolvedFindingIds.length === 1 ? '' : 's'} closed since approval`);
+  }
+  if (resolvedBlockers.length > 0) {
+    summary.push(`-${resolvedBlockers.length} blocker${resolvedBlockers.length === 1 ? '' : 's'} resolved since approval: ${resolvedBlockers.join(', ')}`);
+  }
+  if (summary.length === 0) {
+    summary.push('Context hash changed since approval; a lead must re-approve.');
+  }
+  return { addedSecrets, resolvedFindingIds, addedBlockers, resolvedBlockers, summary };
 }
 
 export interface VerifyOptions {

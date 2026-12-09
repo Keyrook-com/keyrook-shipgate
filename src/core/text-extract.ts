@@ -96,7 +96,11 @@ export function storageToText(xhtml: string | null | undefined): string {
     cdata.push(body);
     return sentinel(cdata.length - 1);
   });
-  text = text.replace(/<[^>]*?\s(?:href|ri:value)=["']([^"']*)["'][^>]*>/gi, (tag, url: string) => `${tag} ${url} `);
+  // Linear single-pass tag inspection avoids quadratic regex backtracking on malformed `<` runs.
+  text = text.replace(/<[^<>]{1,4000}>/g, (tag) => {
+    const attr = /\s(?:href|ri:value)=["']([^"']{1,2000})["']/i.exec(tag);
+    return attr?.[1] ? `${tag} ${attr[1]} ` : tag;
+  });
   text = text
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:p|div|h[1-6]|li|tr|td|th|pre|blockquote|ac:structured-macro|table)>/gi, '\n')

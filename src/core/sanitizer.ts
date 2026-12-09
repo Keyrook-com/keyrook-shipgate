@@ -6,8 +6,8 @@
  * output replaces every detected secret with a clear, non-secret placeholder
  * (`[REDACTED:<RULE>]`) that will not re-trigger ShipGate once pasted.
  */
-import { DETECTORS, type Detector, type Severity } from './detectors';
-import { isAllowlisted, isPlaceholder, scanText, shannonEntropy } from './secret-scanner';
+import type { Severity } from './detectors';
+import { findSecretSpans, scanText } from './secret-scanner';
 
 export const MAX_SANITIZE_CHARS = 50_000;
 
@@ -31,22 +31,6 @@ export interface SanitizeResult {
   scannedChars: number;
 }
 
-interface CompiledRule {
-  detector: Detector;
-  regex: RegExp;
-}
-
-const COMPILED: readonly CompiledRule[] = DETECTORS.map((detector) => {
-  const flags = new Set([...detector.pattern.flags, 'g', 'd']);
-  return { detector, regex: new RegExp(detector.pattern.source, [...flags].join('')) };
-});
-
-function visiblePrefixOf(detector: Detector, secret: string): string {
-  if (!detector.prefix) return '';
-  const match = detector.prefix.exec(secret);
-  return match && match.index === 0 ? match[0] : '';
-}
-
 function placeholderTag(ruleId: string): string {
   return `[REDACTED:${ruleId.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}]`;
 }
@@ -67,46 +51,14 @@ export function sanitizeDraftText(raw: string | null | undefined, options?: { al
       scannedChars: 0,
     };
   }
-  const truncated = raw.length > MAX_SANITIZE_CHARS;
-  const input = truncated ? raw.slice(0, MAX_SANITIZE_CHARS) : raw;
   const allowlist = options?.allowlist;
-
+  const { spans, input, truncated } = findSecretSpans(raw, { allowlist, maxChars: MAX_SANITIZE_CHARS });
   // Reuse scanText for the exact deduplicated finding summary & masked previews.
   const scan = scanText(input, { location: { kind: 'text', ref: 'pre-paste' }, allowlist });
 
-  // Collect exact non-overlapping spans using identical detector rules & priority.
-  interface Span {
-    priority: number;
-    ruleId: string;
-    start: number;
-    end: number;
-  }
-  const candidates: Span[] = [];
-  for (const { detector, regex } of COMPILED) {
-    for (const match of input.matchAll(regex)) {
-      const secret = match[detector.group];
-      const span = match.indices?.[detector.group];
-      if (!secret || !span) continue;
-      if (isPlaceholder(secret)) continue;
-      if (isAllowlisted(secret, allowlist) || isAllowlisted(match[0], allowlist)) continue;
-      const body = secret.slice(visiblePrefixOf(detector, secret).length);
-      if (detector.minEntropy !== undefined && shannonEntropy(body) < detector.minEntropy) continue;
-      if (detector.validate && !detector.validate(secret, Array.from(match))) continue;
-      candidates.push({ priority: detector.priority, ruleId: detector.id, start: span[0], end: span[1] });
-    }
-  }
-  candidates.sort((a, b) => a.priority - b.priority || a.start - b.start || b.end - a.end);
-  const accepted: Span[] = [];
-  for (const candidate of candidates) {
-    if (!accepted.some((other) => candidate.start < other.end && other.start < candidate.end)) {
-      accepted.push(candidate);
-    }
-  }
-  accepted.sort((a, b) => a.start - b.start);
-
   let sanitizedText = '';
   let cursor = 0;
-  for (const span of accepted) {
+  for (const span of spans) {
     sanitizedText += input.slice(cursor, span.start);
     sanitizedText += placeholderTag(span.ruleId);
     cursor = span.end;
@@ -127,7 +79,7 @@ export function sanitizeDraftText(raw: string | null | undefined, options?: { al
   return {
     sanitizedText,
     findingsCount: findings.length,
-    totalOccurrences: accepted.length,
+    totalOccurrences: spans.length,
     findings,
     truncated,
     scannedChars: input.length,
