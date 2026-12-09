@@ -69,6 +69,7 @@ import {
   validateProjectPolicy,
   type ProjectPolicy,
 } from '../core/policy';
+import { isAccountId } from '../core/personal-data';
 import { summarizeProject, toGateView, upsertProjectTrend, type GateView, type ProjectSummary, type ProjectTrendPoint } from '../core/project-summary';
 import { sanitizeDraftText, type SanitizeResult } from '../core/sanitizer';
 import { redactText, scanText, type ScanLocation, type SecretFinding } from '../core/secret-scanner';
@@ -124,9 +125,16 @@ function requireProjectKey(projectKey: unknown): string {
   return projectKey;
 }
 
-/** Free text people type (reasons) is redacted and bounded before it is stored or audited. */
-function cleanReason(value: unknown): string {
-  return redactText(typeof value === 'string' ? value : '').trim().slice(0, MAX_REASON_LENGTH) || 'No reason given';
+/** Free text people type (reasons) is redacted (including PII/PCI & optional custom prefixes) and bounded before it is stored or audited. */
+function cleanReason(value: unknown, customPrefixes?: readonly string[]): string {
+  return (
+    redactText(typeof value === 'string' ? value : '', {
+      includeCompliancePii: true,
+      ...(customPrefixes && customPrefixes.length > 0 ? { customPrefixes } : {}),
+    })
+      .trim()
+      .slice(0, MAX_REASON_LENGTH) || 'No reason given'
+  );
 }
 
 /** A finding with the current remediation for its detector, even if it was stored before the wording changed. */
@@ -223,8 +231,11 @@ export async function scanIssue(issueKeyInput: unknown, caller: Caller, now = Da
     issueKey,
     issueId: issue.id,
     projectKey,
-    // Summaries are user text too: store them redacted.
-    summary: redactText(issue.fields.summary ?? '').slice(0, 255),
+    // Summaries are user text too: store them redacted (respecting custom prefixes and compliance PII/PCI policy).
+    summary: redactText(issue.fields.summary ?? '', {
+      customPrefixes: policy.customPrefixes,
+      includeCompliancePii: policy.detectCompliancePii,
+    }).slice(0, 255),
     scannedAt: now,
     findings: merged.findings,
   };
@@ -676,6 +687,7 @@ export async function issueContextSummary(issueKeyInput: unknown, caller: Caller
     unresolvedBlockers: evaluation.assessment.counts.unresolvedBlockers,
     activeGates: evaluation.gates.filter((g) => g.check.valid).length,
     pendingGates: evaluation.pending.length,
+    promptInjectionCount: evaluation.promptInjectionWarnings.length,
     reason: evaluation.assessment.reasons[0] ?? '',
     evaluatedAt: evaluation.evaluatedAt,
   };
@@ -781,7 +793,8 @@ export async function approveGate(input: unknown, caller: Caller, now = Date.now
   let coApproverAccountId: string | undefined;
   const needsDualQuorum = evaluation.policy.requireDualProdApproval && validated.value.scope === 'prod-release';
   if (needsDualQuorum) {
-    const rawApprovals = pending?.approvals ?? [];
+    // Ignore any co-signature whose Atlassian account was closed & erased by GDPR reporting.
+    const rawApprovals = (pending?.approvals ?? []).filter((a) => isAccountId(a.accountId));
     const contextMatches = Boolean(pending && constantTimeEqual(pending.contextHash, evaluation.assessment.contextHash));
     const effectiveApprovals = contextMatches ? rawApprovals : [];
     const resetDueToDrift = rawApprovals.length > 0 && !contextMatches;
@@ -1011,12 +1024,18 @@ export async function revokeGate(input: unknown, caller: Caller, now = Date.now(
     throw new ShipGateError('INVALID_INPUT', 'Receipt was approved for a different work item');
   }
   const projectKey = projectKeyOf(gate.claims.issueKey);
-  const isApprover = gate.claims.approverAccountId === caller.accountId;
+  const isApprover =
+    gate.claims.approverAccountId === caller.accountId || gate.claims.coApproverAccountId === caller.accountId;
   if (!isApprover && !(await atl.currentUserCanApprove(projectKey).catch(() => false))) {
-    throw new ShipGateError('FORBIDDEN', 'Only the approver or a project administrator can revoke this gate');
+    throw new ShipGateError('FORBIDDEN', 'Only an approver or a project administrator can revoke this gate');
   }
   if (gate.revocation) return { gate: toGateView(gate, now), alreadyRevoked: true };
-  const reason = typeof source.reason === 'string' ? source.reason : '';
+  const policy = await projectPolicy(projectKey);
+  const rawReason = typeof source.reason === 'string' ? source.reason : '';
+  const reason = redactText(rawReason, {
+    customPrefixes: policy.customPrefixes,
+    includeCompliancePii: true,
+  });
   const revoked = killGate(gate, { by: caller.accountId, reason, now });
   await store.saveGate(revoked);
   await store.recordAudit(projectKey, {
@@ -2110,12 +2129,14 @@ export async function signReleaseDecisionRecord(
     );
   }
   const outcome = report.verdict === 'GO' ? 'APPROVED_GO' : 'CONDITIONAL_GO';
-  const [existing, gateKey, latestAudit] = await Promise.all([
+  const [existing, gateKey, latestAudit, policy] = await Promise.all([
     store.listReleaseDecisions(projectKey, report.versionName),
     store.derivedKey('gate-signing'),
     store.listAudit(projectKey, 1),
+    projectPolicy(projectKey),
   ]);
   const decisionNumber = (existing[0]?.decisionNumber ?? 0) + 1;
+  const redactOpts = { customPrefixes: policy.customPrefixes, includeCompliancePii: true };
   const record = signReleaseDecision(
     {
       decisionId: randomUUID(),
@@ -2137,8 +2158,8 @@ export async function signReleaseDecisionRecord(
         score: item.score,
         openSecrets: item.openSecrets,
       })),
-      rationale: typeof input.rationale === 'string' ? input.rationale : '',
-      acknowledgedRisks,
+      rationale: redactText(typeof input.rationale === 'string' ? input.rationale : '', redactOpts),
+      acknowledgedRisks: redactText(acknowledgedRisks, redactOpts),
       signedBy: caller.accountId,
       signedAt: now,
       auditHeadHash: latestAudit[0]?.hash ?? null,
@@ -2198,6 +2219,7 @@ export async function confluenceMacroState(targetInput: unknown, caller: Caller,
             expiresAt: topGate.expiresAt,
             remainingUses: Math.max(0, topGate.maxUses - topGate.usesConsumed),
             approverAccountId: topGate.approverAccountId,
+            ...(topGate.coApproverAccountId ? { coApproverAccountId: topGate.coApproverAccountId } : {}),
           }
         : null,
       twgStatus: evaluation.assessment.twgStatus,
@@ -2223,6 +2245,14 @@ export async function confluenceMacroState(targetInput: unknown, caller: Caller,
       counts: train.report.counts,
       blockingReasons: train.report.blockingReasons,
       items: train.report.items.slice(0, 8),
+      latestDecision: train.decisions[0]
+        ? {
+            decisionNumber: train.decisions[0].decisionNumber,
+            outcome: train.decisions[0].outcome,
+            signedAt: train.decisions[0].signedAt,
+            verified: train.decisions[0].verified,
+          }
+        : null,
       auditChainOk: train.auditChainOk,
       auditCount: train.auditCount,
       auditHeadHash: train.auditHeadHash,

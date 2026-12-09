@@ -128,6 +128,12 @@ function IssueMacroCard({ data, loading, error, onRefresh }: { data: IssueMacroS
               Approved by
             </Text>
             <Person accountId={data.activeGate.approverAccountId} />
+            {data.activeGate.coApproverAccountId ? (
+              <>
+                <Person accountId={data.activeGate.coApproverAccountId} />
+                <Lozenge appearance="inprogress">2/2 quorum</Lozenge>
+              </>
+            ) : null}
           </Inline>
         ) : null}
 
@@ -318,6 +324,20 @@ function ReleaseTrainMacroCard({
           </Lozenge>
           {data.counts.driftedGates > 0 ? (
             <Lozenge appearance="moved">{`${data.counts.driftedGates} drifted`}</Lozenge>
+          ) : null}
+          {data.latestDecision ? (
+            <Lozenge
+              appearance={
+                data.latestDecision.verified
+                  ? data.latestDecision.outcome === 'APPROVED_GO'
+                    ? 'success'
+                    : 'moved'
+                  : 'removed'
+              }
+              isBold
+            >
+              {`Decision #${data.latestDecision.decisionNumber} · ${data.latestDecision.outcome}${data.latestDecision.verified ? ' · HMAC verified' : ' · invalid'}`}
+            </Lozenge>
           ) : null}
           {data.releaseDate ? <Lozenge appearance="default">{`Target ${data.releaseDate}`}</Lozenge> : null}
         </Inline>

@@ -133,17 +133,17 @@ export const COMPLIANCE_PII_DETECTORS: readonly Detector[] = [
     name: 'Payment Card Number (PCI)',
     severity: 'HIGH',
     priority: 30,
-    pattern: /(?<![0-9-])((?:4[0-9]{3}|5[1-5][0-9]{2}|3[47][0-9]{2}|6(?:011|5[0-9]{2}))(?:[\s-]?[0-9]{4}){2,3}(?:[\s-]?[0-9]{1,3})?)(?![0-9-])/,
+    pattern: /(?<![0-9-])((?:4[0-9]{3}|5[1-5][0-9]{2}|2(?:2[2-9][0-9]|[3-6][0-9]{2}|7[01][0-9]|720)|6(?:011|5[0-9]{2}))(?:[ -]?[0-9]{4}){2,3}(?:[ -]?[0-9]{1,3})?|3[47][0-9]{2}[ -]?[0-9]{6}[ -]?[0-9]{5})(?![0-9-])/,
     group: 1,
     revealSuffix: true,
     validate: (secret) => {
-      const digits = secret.replace(/[\s-]/g, '');
+      const digits = secret.replace(/[ -]/g, '');
       if (digits.length < 13 || digits.length > 19) return false;
       if (KNOWN_TEST_CARDS.has(digits) || new Set(digits).size <= 3) return false;
       return luhnValid(digits);
     },
     preview: (_masked, groups) => {
-      const digits = (groups[1] ?? '').replace(/[\s-]/g, '');
+      const digits = (groups[1] ?? '').replace(/[ -]/g, '');
       return `${digits.slice(0, 4)}****${digits.slice(-4)}`;
     },
     remediation: 'Redact this payment card number immediately (use Redact in Jira), notify your PCI compliance owner, and purge any downstream copies.',
@@ -547,15 +547,28 @@ export function scanText(text: string | null | undefined, options: ScanOptions):
  * hand to an LLM, a log line, or an audit record. Text beyond MAX_SCAN_CHARS is
  * dropped rather than passed through unscanned.
  */
-export function redactText(text: string | null | undefined): string {
+export function redactText(
+  text: string | null | undefined,
+  options?: { customPrefixes?: readonly string[]; includeCompliancePii?: boolean },
+): string {
   if (!text) return '';
-  const { candidates, input } = detectSpans(text);
+  const { candidates, input } = detectSpans(
+    text,
+    undefined,
+    undefined,
+    options?.customPrefixes,
+    options?.includeCompliancePii,
+  );
   let output = '';
   let cursor = 0;
   for (const candidate of candidates) {
     const { detector } = candidate.compiled;
     output += input.slice(cursor, candidate.start);
-    output += maskSecret(candidate.secret, visiblePrefixOf(detector, candidate.secret), detector.revealSuffix);
+    output += maskSecret(
+      candidate.secret,
+      candidate.customPrefix ?? visiblePrefixOf(detector, candidate.secret),
+      detector.revealSuffix,
+    );
     cursor = candidate.end;
   }
   return output + input.slice(cursor);

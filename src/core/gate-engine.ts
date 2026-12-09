@@ -437,7 +437,7 @@ export function consumeGate(record: GateRecord, options: VerifyOptions): { recor
 export function revokeGate(record: GateRecord, params: { by: string; reason: string; now: number }): GateRecord {
   if (record.revocation) throw new GateError('ALREADY_REVOKED', 'Gate is already revoked');
   if (!params.by) throw new GateError('INVALID_INPUT', 'Revoker account id is required');
-  const reason = redactText(params.reason ?? '').trim().slice(0, MAX_REASON_LENGTH) || 'No reason given';
+  const reason = redactText(params.reason ?? '', { includeCompliancePii: true }).trim().slice(0, MAX_REASON_LENGTH) || 'No reason given';
   return { ...record, revocation: { at: params.now, by: params.by, reason } };
 }
 

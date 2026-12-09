@@ -576,7 +576,9 @@ function GatesTab({ state, onChanged }: { state: PanelState; onChanged: () => vo
     }
   };
 
-  const canRevoke = (g: Gate) => g.lifecycle === 'ACTIVE' && (state.canApprove || g.approverAccountId === state.viewerAccountId);
+  const canRevoke = (g: Gate) =>
+    g.lifecycle === 'ACTIVE' &&
+    (state.canApprove || g.approverAccountId === state.viewerAccountId || g.coApproverAccountId === state.viewerAccountId);
 
   const gateRows = state.gates.map((g) => ({
     key: g.gateId,

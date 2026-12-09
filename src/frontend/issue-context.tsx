@@ -52,6 +52,9 @@ function IssueContext() {
         {data.unresolvedBlockers > 0 ? (
           <Lozenge appearance="removed">{`${data.unresolvedBlockers} blocker${data.unresolvedBlockers === 1 ? '' : 's'}`}</Lozenge>
         ) : null}
+        {data.promptInjectionCount > 0 ? (
+          <Lozenge appearance="moved">Prompt-injection signal</Lozenge>
+        ) : null}
       </Inline>
 
       {data.reason ? (

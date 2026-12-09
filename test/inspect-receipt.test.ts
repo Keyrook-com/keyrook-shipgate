@@ -72,4 +72,38 @@ describe('tools/inspect-receipt.mjs CLI', () => {
     expect(malformed.status).toBe(1);
     expect(JSON.parse(malformed.stdout)).toMatchObject({ ok: false, error: 'INVALID_RECEIPT' });
   });
+
+  it('verifies and displays coApproverAccountId and 2/2 quorum on dual-approved receipts', () => {
+    const dualRecord = approveGate(
+      {
+        request: { issueKey: 'SHIP-42', scope: 'prod-release', ttlMinutes: 60, maxUses: 1 },
+        gateId: 'gate_cli_dual',
+        approverAccountId: 'acc-lead-2',
+        coApproverAccountId: 'acc-lead-1',
+        contextHash: 'e'.repeat(64),
+        now: NOW,
+      },
+      KEY,
+    );
+    const dualReceipt = encodeReceipt(dualRecord);
+    const jsonRes = runCli(
+      ['--receipt-env', 'TEST_RCPT', '--issue', 'SHIP-42', '--scope', 'prod-release', '--key-env', 'TEST_KEY', '--now', String(NOW + 1000), '--json'],
+      { TEST_RCPT: dualReceipt, TEST_KEY: KEY },
+    );
+    expect(jsonRes.status).toBe(0);
+    expect(JSON.parse(jsonRes.stdout)).toMatchObject({
+      ok: true,
+      approverAccountId: 'acc-lead-2',
+      coApproverAccountId: 'acc-lead-1',
+      quorum: '2/2',
+      signatureStatus: 'verified',
+    });
+
+    const textRes = runCli(
+      ['--receipt-env', 'TEST_RCPT', '--key-env', 'TEST_KEY', '--now', String(NOW + 1000)],
+      { TEST_RCPT: dualReceipt, TEST_KEY: KEY },
+    );
+    expect(textRes.status).toBe(0);
+    expect(textRes.stdout).toContain('Co-approver  : acc-lead-1 (2/2 quorum)');
+  });
 });

@@ -51,6 +51,7 @@ function decodeReceipt(receipt) {
       ISSUE_KEY_RE.test(claims.issueKey) &&
       typeof claims.contextHash === 'string' &&
       typeof claims.approverAccountId === 'string' &&
+      (claims.coApproverAccountId === undefined || typeof claims.coApproverAccountId === 'string') &&
       ALLOWED_SCOPES.has(claims.scope) &&
       Number.isFinite(claims.issuedAt) &&
       Number.isFinite(claims.expiresAt) &&
@@ -190,6 +191,7 @@ const report = {
   issueKey: claims.issueKey,
   scope: claims.scope,
   approverAccountId: claims.approverAccountId,
+  ...(claims.coApproverAccountId ? { coApproverAccountId: claims.coApproverAccountId, quorum: '2/2' } : {}),
   contextHash: claims.contextHash,
   issuedAt: new Date(claims.issuedAt).toISOString(),
   expiresAt: new Date(claims.expiresAt).toISOString(),
@@ -208,6 +210,9 @@ if (opts.json) {
   process.stdout.write(`  Work item    : ${report.issueKey}\n`);
   process.stdout.write(`  Scope        : ${report.scope}\n`);
   process.stdout.write(`  Approver     : ${report.approverAccountId}\n`);
+  if (report.coApproverAccountId) {
+    process.stdout.write(`  Co-approver  : ${report.coApproverAccountId} (2/2 quorum)\n`);
+  }
   process.stdout.write(`  Context hash : ${report.contextHash.slice(0, 16)}...\n`);
   process.stdout.write(`  Expires at   : ${report.expiresAt} (${report.expiresInSeconds}s left)\n`);
   process.stdout.write(`  Max uses     : ${report.maxUses}\n`);

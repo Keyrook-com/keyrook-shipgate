@@ -2001,20 +2001,21 @@ function ProjectPage() {
               />
             </Box>
           ) : null}
-          {showPostureChart && trendData.length > 0 ? (
-            <Box xcss={chartCard}>
-              <LineChart
-                title="30-day hygiene & secret burn-down"
-                subtitle={`Daily UTC snapshots (${trendPoints.length} day${trendPoints.length === 1 ? '' : 's'} tracked)`}
-                data={trendData}
-                xAccessor="date"
-                yAccessor="value"
-                colorAccessor="series"
-                height={260}
-              />
-            </Box>
-          ) : null}
         </Inline>
+      ) : null}
+
+      {showPostureChart && trendData.length > 0 ? (
+        <Box xcss={chartCard}>
+          <LineChart
+            title="30-day hygiene & secret burn-down"
+            subtitle={`Daily UTC snapshots (${trendPoints.length} day${trendPoints.length === 1 ? '' : 's'} tracked)`}
+            data={trendData}
+            xAccessor="date"
+            yAccessor="value"
+            colorAccessor="series"
+            height={220}
+          />
+        </Box>
       ) : null}
 
       <Tabs id="shipgate-project-tabs" selected={tab} onChange={(index: number) => setTab(index)}>

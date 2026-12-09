@@ -196,6 +196,7 @@ export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAtte
           expiresAt: iso(activeGate.expiresAt),
           usesConsumed: activeGate.usesConsumed,
           maxUses: activeGate.maxUses,
+          dualApproved: Boolean(activeGate.coApproverAccountId),
         }
       : null,
     driftedGates,
@@ -213,7 +214,7 @@ export function buildIssueAttestation(input: IssueAttestationInput): ReleaseAtte
     `- **Context Hash:** \`${input.assessment.contextHash.slice(0, 16)}\` (Teamwork Graph: \`${input.assessment.twgStatus}\`)`,
     `- **Secret Hygiene:** ${openCount} open, ${rotatedCount} rotated${dismissedCount > 0 ? `, ${dismissedCount} dismissed` : ''} (zero raw secrets stored)`,
     activeGate
-      ? `- **Release Gate:** \`${activeGate.gateId}\` (\`${activeGate.scope}\`, ${activeGate.usesConsumed}/${activeGate.maxUses} uses, expires \`${iso(activeGate.expiresAt)}\`)`
+      ? `- **Release Gate:** \`${activeGate.gateId}\` (\`${activeGate.scope}\`${activeGate.coApproverAccountId ? ', 2/2 quorum' : ''}, ${activeGate.usesConsumed}/${activeGate.maxUses} uses, expires \`${iso(activeGate.expiresAt)}\`)`
       : driftedGates > 0
         ? `- **Release Gate:** None valid (${driftedGates} invalidated by context drift)`
         : `- **Release Gate:** None active`,
