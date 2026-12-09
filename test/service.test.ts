@@ -188,7 +188,8 @@ describe('organisational context', () => {
     fakeSite.twg.deniedCalls = 2;
     const fallback = await evaluate('SHIP-7', LEAD, T0 + 1);
     expect(fallback.assessment.twgStatus).toBe('error');
-    expect(fakeSite.calls.filter((c) => c.product === 'twg')).toHaveLength(4);
+    // 3 calls on recovered pass (1 denied + 1 retry + 1 owner workload) + 2 calls on denied pass (short-circuits owner workload)
+    expect(fakeSite.calls.filter((c) => c.product === 'twg')).toHaveLength(5);
   });
 
   it('counts secrets leaked in linked Confluence pages', async () => {

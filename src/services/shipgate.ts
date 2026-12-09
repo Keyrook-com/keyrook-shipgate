@@ -4,7 +4,7 @@
  * every entry point gets the same scanning, scoring, gating and audit rules.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { cloudIdFrom, confluencePageAri, jiraIssueAri, projectKeyOf } from '../core/ari';
+import { cloudIdFrom, confluencePageAri, jiraIssueAri, projectKeyOf, userAri } from '../core/ari';
 import { buildIssueAttestation, buildProjectAttestation, type ReleaseAttestation } from '../core/attestation';
 import { verifyAuditChain } from '../core/audit';
 import { assessRelease, computeContextHash, type OpenFinding, type ShipAssessment, type Verdict } from '../core/context-engine';
@@ -207,11 +207,19 @@ export interface DocView extends LinkedDoc {
   accessible: boolean;
 }
 
+export interface OwnerWorkload {
+  accountId: string;
+  assignedWorkItems: number;
+  hasMore: boolean;
+  source: 'twg';
+}
+
 interface GatheredContext {
   signals: ContextSignals;
   twgStatus: TwgStatus;
   pageScans: store.PageScanRecord[];
   docs: DocView[];
+  ownerWorkload: OwnerWorkload | null;
 }
 
 const TWG_PAGE_OWNERS = `query shipgate_pageOwners($id: ID!) {
@@ -236,6 +244,13 @@ const TWG_LINKED_PRS = `query shipgate_linkedPullRequests($id: ID!) {
   }
 }`;
 
+const TWG_USER_ASSIGNED_ITEMS = `query shipgate_userAssignedWorkItems($userId: ID!) {
+  atlassianUserAssignedJiraWorkItems(userId: $userId, first: 25) {
+    edges { node { __typename ... on JiraWorkItem { id } } }
+    pageInfo { hasNextPage }
+  }
+}`;
+
 /** Diagnostic only: an operation name plus HTTP status or GraphQL error codes, never data. */
 function logTwgFailure(operation: string, detail: string) {
   console.warn('ShipGate TWG unavailable', operation, detail.slice(0, 160));
@@ -256,8 +271,13 @@ async function queryTwg(query: string, variables: Record<string, unknown>, opera
   return parsed;
 }
 
-async function teamworkGraphSignals(issue: atl.JiraIssue, docs: readonly LinkedDoc[], caller: Caller): Promise<{ signals: ContextSignals; status: TwgStatus }> {
-  if (caller.principal !== 'user' || !caller.cloudId) return { signals: EMPTY_SIGNALS, status: 'unavailable' };
+async function teamworkGraphSignals(
+  issue: atl.JiraIssue,
+  docs: readonly LinkedDoc[],
+  assigneeAccountId: string | null,
+  caller: Caller,
+): Promise<{ signals: ContextSignals; status: TwgStatus; ownerWorkload: OwnerWorkload | null }> {
+  if (caller.principal !== 'user' || !caller.cloudId) return { signals: EMPTY_SIGNALS, status: 'unavailable', ownerWorkload: null };
   const cloudId = caller.cloudId;
   let answered = 0;
   let failed = 0;
@@ -307,10 +327,41 @@ async function teamworkGraphSignals(issue: atl.JiraIssue, docs: readonly LinkedD
     logTwgFailure('linkedPullRequests', error instanceof atl.AtlassianError ? `HTTP ${error.status}` : error instanceof Error ? error.name : 'unknown');
   }
 
+  let ownerWorkload: OwnerWorkload | null = null;
+  if (assigneeAccountId && (answered > 0 || failed === 0)) {
+    try {
+      const parsed = await queryTwg(
+        TWG_USER_ASSIGNED_ITEMS,
+        { userId: userAri(assigneeAccountId) },
+        'shipgate_userAssignedWorkItems',
+        'atlassianUserAssignedJiraWorkItems',
+      );
+      if (parsed.ok) {
+        answered += 1;
+        if (parsed.nodes.length > 0) {
+          found += parsed.nodes.length;
+          ownerWorkload = {
+            accountId: assigneeAccountId,
+            assignedWorkItems: parsed.nodes.length,
+            hasMore: parsed.hasNextPage,
+            source: 'twg',
+          };
+        }
+      } else {
+        failed += 1;
+        logTwgFailure('userAssignedWorkItems', `${parsed.reason} ${parsed.codes.join(',')}`);
+      }
+    } catch (error) {
+      failed += 1;
+      logTwgFailure('userAssignedWorkItems', error instanceof atl.AtlassianError ? `HTTP ${error.status}` : error instanceof Error ? error.name : 'unknown');
+    }
+  }
+
   const status: TwgStatus = answered === 0 ? (failed > 0 ? 'error' : 'unavailable') : found === 0 ? 'empty' : 'ok';
   return {
     signals: { blockers: [], linkedDocs, pullRequests, owners: uniq(linkedDocs.flatMap((d) => d.owners)) },
     status,
+    ownerWorkload,
   };
 }
 
@@ -356,7 +407,7 @@ async function gatherContext(issue: atl.JiraIssue, caller: Caller, now: number, 
     pullRequests: [],
     owners: assignee ? [assignee] : [],
   };
-  const twg = await teamworkGraphSignals(issue, restDocs, caller);
+  const twg = await teamworkGraphSignals(issue, restDocs, assignee, caller);
   const signals = mergeSignals(rest, twg.status === 'ok' || twg.status === 'empty' ? twg.signals : null);
 
   const openByPage = new Map(pageScans.map((p) => [p.pageId, openFindings(p.findings).length]));
@@ -365,7 +416,7 @@ async function gatherContext(issue: atl.JiraIssue, caller: Caller, now: number, 
     openFindings: openByPage.get(doc.pageId) ?? 0,
     accessible: accessible.has(doc.pageId),
   }));
-  return { signals, twgStatus: twg.status, pageScans, docs };
+  return { signals, twgStatus: twg.status, pageScans, docs, ownerWorkload: twg.ownerWorkload };
 }
 
 export interface GateStatusView extends GateView {
@@ -378,6 +429,7 @@ export interface Evaluation {
   findings: StoredFinding[];
   docs: DocView[];
   pullRequests: PullRequestRef[];
+  ownerWorkload: OwnerWorkload | null;
   gates: GateStatusView[];
   pending: PendingGate[];
   policy: ProjectPolicy;
@@ -435,6 +487,7 @@ export async function evaluate(issueKeyInput: unknown, caller: Caller, now = Dat
     findings: allFindings.map(withCurrentRemediation),
     docs: context.docs,
     pullRequests: context.signals.pullRequests,
+    ownerWorkload: context.ownerWorkload,
     gates: gateViews,
     pending: pending.sort((a, b) => b.requestedAt - a.requestedAt),
     policy,

@@ -4,7 +4,7 @@
 
 [![Runs on Atlassian](https://img.shields.io/badge/Runs%20on%20Atlassian-Eligible-0052CC?style=flat-square)](PRIVACY.md)
 [![MCP & Rovo Tools](https://img.shields.io/badge/Atlassian%20MCP%20%26%20Rovo-9%20Tools-6554C0?style=flat-square)](#connect-a-coding-agent-over-mcp)
-[![Tests](https://img.shields.io/badge/Vitest-270%20Passing-00875A?style=flat-square)](#develop-and-test)
+[![Tests](https://img.shields.io/badge/Vitest-275%20Passing-00875A?style=flat-square)](#develop-and-test)
 [![Zero Raw Secrets](https://img.shields.io/badge/Storage-Zero%20Raw%20Secrets-DE350B?style=flat-square)](#security-model)
 [![License: MIT](https://img.shields.io/badge/License-MIT-172B4D?style=flat-square)](LICENSE)
 
@@ -222,7 +222,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs the typecheck and the tests (270 tests across 21 test suites).
+`npm run check` runs the typecheck and the tests (275 tests across 22 test suites).
 
 ```bash
 forge lint

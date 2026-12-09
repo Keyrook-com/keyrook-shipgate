@@ -38,9 +38,67 @@ export function nextSteps(evaluation: Evaluation): string[] {
   return steps;
 }
 
+export type AgentDecision =
+  | 'STOP_ROTATE_SECRETS'
+  | 'STOP_RESOLVE_BLOCKERS'
+  | 'REQUEST_HUMAN_APPROVAL'
+  | 'WAIT_FOR_HUMAN_APPROVAL'
+  | 'CONSUME_GATE_AND_SHIP';
+
+export function agentHandoff(evaluation: Evaluation): {
+  agentDecision: AgentDecision;
+  humanApprovalRequired: boolean;
+  humanAction: string | null;
+  recommendedTool: { tool: string; args: Record<string, unknown> } | null;
+} {
+  const { verdict } = evaluation.assessment;
+  const issueKey = evaluation.issue.key;
+  const validGate = evaluation.gates.find((g) => g.check.valid);
+
+  if (verdict === 'BLOCKED_SECRETS') {
+    return {
+      agentDecision: 'STOP_ROTATE_SECRETS',
+      humanApprovalRequired: true,
+      humanAction: `Rotate all exposed credentials at their issuers, then open /browse/${issueKey} -> ShipGate panel and mark findings rotated.`,
+      recommendedTool: null,
+    };
+  }
+  if (verdict === 'BLOCKED_DEPENDENCY') {
+    return {
+      agentDecision: 'STOP_RESOLVE_BLOCKERS',
+      humanApprovalRequired: true,
+      humanAction: `Resolve or unlink blocking Jira issues on /browse/${issueKey} before retrying.`,
+      recommendedTool: null,
+    };
+  }
+  if (verdict === 'SHIP_READY' && validGate) {
+    return {
+      agentDecision: 'CONSUME_GATE_AND_SHIP',
+      humanApprovalRequired: false,
+      humanAction: null,
+      recommendedTool: { tool: 'consume-release-gate', args: { issueKey, gateId: validGate.gateId } },
+    };
+  }
+  if (evaluation.pending.length > 0) {
+    return {
+      agentDecision: 'WAIT_FOR_HUMAN_APPROVAL',
+      humanApprovalRequired: true,
+      humanAction: `A Jira project admin must open /browse/${issueKey} -> ShipGate panel -> Approve release gate (approval is intentionally excluded from MCP).`,
+      recommendedTool: null,
+    };
+  }
+  return {
+    agentDecision: 'REQUEST_HUMAN_APPROVAL',
+    humanApprovalRequired: true,
+    humanAction: `After filing a gate request, a Jira project admin must open /browse/${issueKey} -> ShipGate panel -> Approve release gate.`,
+    recommendedTool: { tool: 'request-release-gate', args: { issueKey, scope: 'staging-deploy' } },
+  };
+}
+
 export function evaluationForAgents(evaluation: Evaluation) {
   const open = evaluation.findings.filter((f) => f.status === 'OPEN');
   const activeGates = evaluation.gates.filter((g) => g.check.valid).length;
+  const handoff = agentHandoff(evaluation);
   return {
     ok: true,
     issueKey: evaluation.issue.key,
@@ -49,6 +107,7 @@ export function evaluationForAgents(evaluation: Evaluation) {
     shipConfidence: evaluation.assessment.score,
     openSecrets: open.length,
     activeGates,
+    ...handoff,
     reasons: evaluation.assessment.reasons,
     factors: evaluation.assessment.factors.map((f) => ({ label: f.label, delta: f.delta, detail: f.detail })),
     secrets: {
@@ -72,6 +131,9 @@ export function evaluationForAgents(evaluation: Evaluation) {
       source: d.source,
     })),
     linkedPullRequests: evaluation.pullRequests.length,
+    ownerWorkload: evaluation.ownerWorkload
+      ? { assignedWorkItems: evaluation.ownerWorkload.assignedWorkItems, hasMore: evaluation.ownerWorkload.hasMore, source: 'twg' as const }
+      : null,
     gates: evaluation.gates.slice(0, 5).map((g) => ({
       gateId: g.gateId,
       scope: g.scope,

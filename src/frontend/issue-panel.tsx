@@ -675,9 +675,41 @@ function ContextTab({ state }: { state: PanelState }) {
       : assessment.twgStatus === 'empty'
         ? 'Teamwork Graph: no extra context yet'
         : 'Teamwork Graph: unavailable, using Jira and Confluence data';
+  const twgDocs = state.docs.filter((d) => d.source === 'twg' || d.source === 'twg+rest').length;
 
   return (
     <Stack space="space.250">
+      <Box xcss={scoreCard}>
+        <Stack space="space.100">
+          <Inline spread="space-between" alignBlock="center" shouldWrap>
+            <Heading size="small">Context provenance</Heading>
+            <Lozenge appearance={assessment.twgStatus === 'ok' ? 'success' : 'default'} isBold>
+              {twg}
+            </Lozenge>
+          </Inline>
+          <Inline space="space.075" shouldWrap>
+            <Lozenge appearance="inprogress">{`Jira REST · ${state.issue.key}`}</Lozenge>
+            <Lozenge appearance={state.docs.length > 0 ? 'success' : 'default'}>
+              {`Confluence · ${state.docs.length} runbook${state.docs.length === 1 ? '' : 's'}${twgDocs > 0 ? ` (${twgDocs} TWG-owned)` : ''}`}
+            </Lozenge>
+            <Lozenge appearance={state.pullRequests.length > 0 ? 'success' : 'default'}>
+              {`TWG Pull requests · ${state.pullRequests.length}`}
+            </Lozenge>
+            {state.ownerWorkload ? (
+              <Lozenge appearance="success">
+                {`TWG Owner load · ${state.ownerWorkload.assignedWorkItems}${state.ownerWorkload.hasMore ? '+' : ''} assigned`}
+              </Lozenge>
+            ) : null}
+          </Inline>
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Text size="small" color="color.text.subtlest">
+              Context digest (bound to HMAC release gates):
+            </Text>
+            <Code>{assessment.contextHash.slice(0, 16)}</Code>
+          </Inline>
+        </Stack>
+      </Box>
+
       <Stack space="space.100">
         <Heading size="small">How the score was built</Heading>
         <DynamicTable

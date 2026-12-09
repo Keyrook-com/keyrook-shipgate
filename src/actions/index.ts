@@ -88,6 +88,8 @@ export const requestReleaseGate = (payload: ActionPayload, context: unknown) =>
       maxUses: result.pending.maxUses,
       currentVerdict: result.verdict,
       shipConfidence: result.score,
+      humanApprovalRequired: true,
+      humanAction: `Open /browse/${result.pending.issueKey} -> ShipGate panel -> Approve release gate (approval is structurally excluded from MCP).`,
       message: 'Request recorded. A project admin must approve it in the ShipGate panel on the work item; nothing is allowed until then.',
     };
   });
@@ -193,6 +195,11 @@ export const evaluateReleaseVersion = (payload: ActionPayload, context: unknown)
       driftedGates: report.counts.driftedGates,
       blockingReasons: report.blockingReasons,
       nextSteps: report.nextSteps,
+      humanApprovalRequired: report.verdict !== 'GO',
+      humanAction:
+        report.verdict === 'GO'
+          ? null
+          : `Review blocked or unsigned work items in Jira (${report.projectKey} -> ShipGate -> Release trains -> ${report.versionName}).`,
       items: report.items.map((i) => ({
         issueKey: i.issueKey,
         verdict: i.verdict,

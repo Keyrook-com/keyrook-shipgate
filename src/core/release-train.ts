@@ -95,6 +95,11 @@ export function parseReleaseMacroTarget(rawInput: unknown): MacroTarget | null {
   return null;
 }
 
+function formatKeyList(keys: readonly string[], limit = 5): string {
+  if (keys.length <= limit) return keys.join(', ');
+  return `${keys.slice(0, limit).join(', ')}, and ${keys.length - limit} more`;
+}
+
 export function summarizeReleaseTrain(input: {
   projectKey: string;
   versionName: string;
@@ -153,21 +158,21 @@ export function summarizeReleaseTrain(input: {
       readinessScore = Math.min(average, 40);
       const keys = sortedItems.filter((i) => i.verdict === 'BLOCKED_SECRETS').map((i) => i.issueKey);
       blockingReasons.push(
-        `${counts.blockedSecrets} work item${counts.blockedSecrets === 1 ? '' : 's'} blocked by ${counts.blockingSecrets} unrotated secret${counts.blockingSecrets === 1 ? '' : 's'} (${keys.join(', ')})`,
+        `${counts.blockedSecrets} work item${counts.blockedSecrets === 1 ? '' : 's'} blocked by ${counts.blockingSecrets} unrotated secret${counts.blockingSecrets === 1 ? '' : 's'} (${formatKeyList(keys)})`,
       );
-      nextSteps.push(`Rotate exposed credentials on ${keys.join(', ')} and mark them rotated in ShipGate before shipping.`);
+      nextSteps.push(`Rotate exposed credentials on ${formatKeyList(keys)} and mark them rotated in ShipGate before shipping.`);
     } else if (counts.blockedDependency > 0) {
       verdict = 'NO_GO_DEPENDENCY';
       readinessScore = Math.min(average, 60);
       const keys = sortedItems.filter((i) => i.verdict === 'BLOCKED_DEPENDENCY').map((i) => i.issueKey);
-      blockingReasons.push(`${counts.blockedDependency} work item${counts.blockedDependency === 1 ? '' : 's'} waiting on unresolved blockers (${keys.join(', ')})`);
-      nextSteps.push(`Resolve or unlink blocking dependencies on ${keys.join(', ')}.`);
+      blockingReasons.push(`${counts.blockedDependency} work item${counts.blockedDependency === 1 ? '' : 's'} waiting on unresolved blockers (${formatKeyList(keys)})`);
+      nextSteps.push(`Resolve or unlink blocking dependencies on ${formatKeyList(keys)}.`);
     } else if (counts.needsSignoff > 0) {
       verdict = 'NEEDS_SIGNOFF';
       readinessScore = Math.min(average, 90);
       const keys = sortedItems.filter((i) => i.verdict === 'NEEDS_SIGNOFF').map((i) => i.issueKey);
-      blockingReasons.push(`${counts.needsSignoff} of ${totalIssues} work items still need human release gate sign-off (${keys.join(', ')})`);
-      nextSteps.push(`Have a project admin approve release gates for ${keys.join(', ')} in Jira.`);
+      blockingReasons.push(`${counts.needsSignoff} of ${totalIssues} work items still need human release gate sign-off (${formatKeyList(keys)})`);
+      nextSteps.push(`Have a project admin approve release gates for ${formatKeyList(keys)} in Jira.`);
     } else {
       verdict = 'GO';
       readinessScore = average;

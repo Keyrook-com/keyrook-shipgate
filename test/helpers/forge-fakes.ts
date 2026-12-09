@@ -61,7 +61,7 @@ class FakeSite {
   lastCreatedIssueType: unknown = undefined;
   projects: Array<{ key: string; name: string }> = [{ key: 'SHIP', name: 'ShipGate Test' }];
   canApprove = true;
-  twg = { fail: false, owners: {} as Record<string, string[]>, creators: {} as Record<string, string[]>, pullRequests: 0, deniedCalls: 0 };
+  twg = { fail: false, owners: {} as Record<string, string[]>, creators: {} as Record<string, string[]>, pullRequests: 0, assignedWorkItems: 0, deniedCalls: 0 };
   calls: RecordedCall[] = [];
   private nextId = 10_000;
 
@@ -76,7 +76,7 @@ class FakeSite {
     this.lastCreatedIssueType = undefined;
     this.projects = [{ key: 'SHIP', name: 'ShipGate Test' }];
     this.canApprove = true;
-    this.twg = { fail: false, owners: {}, creators: {}, pullRequests: 0, deniedCalls: 0 };
+    this.twg = { fail: false, owners: {}, creators: {}, pullRequests: 0, assignedWorkItems: 0, deniedCalls: 0 };
     this.calls = [];
     this.nextId = 10_000;
   }
@@ -261,6 +261,18 @@ class FakeSite {
         data: {
           jiraWorkItemLinkedExternalPullRequests: {
             edges: Array.from({ length: this.twg.pullRequests }, () => ({ node: { __typename: 'ExternalPullRequest' } })),
+            pageInfo: { hasNextPage: false },
+          },
+        },
+      });
+    }
+    if (operationName === 'shipgate_userAssignedWorkItems') {
+      return response(200, {
+        data: {
+          atlassianUserAssignedJiraWorkItems: {
+            edges: Array.from({ length: this.twg.assignedWorkItems }, (_, i) => ({
+              node: { __typename: 'JiraWorkItem', id: `ari:cloud:jira:cloud-1:issue/${1000 + i}` },
+            })),
             pageInfo: { hasNextPage: false },
           },
         },
