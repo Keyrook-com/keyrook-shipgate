@@ -3,18 +3,19 @@
 **Zero-secret firewall, native Jira workflow gate, and MCP release control for Jira, Confluence, Rovo, and AI coding agents.**
 
 [![Runs on Atlassian](https://img.shields.io/badge/Runs%20on%20Atlassian-Eligible-0052CC?style=flat-square)](PRIVACY.md)
+[![Atlassian Marketplace](https://img.shields.io/badge/Atlassian%20Marketplace-Submitted%20(4.0.0)-0052CC?style=flat-square)](https://ecosystem.atlassian.net/browse/ECOHELP-195276)
 [![MCP & Rovo Tools](https://img.shields.io/badge/Atlassian%20MCP%20%26%20Rovo-10%20Tools-6554C0?style=flat-square)](#connect-a-coding-agent-over-mcp)
-[![Tests](https://img.shields.io/badge/Vitest-287%20Passing-00875A?style=flat-square)](#develop-and-test)
+[![Tests](https://img.shields.io/badge/Vitest-290%20Passing-00875A?style=flat-square)](#develop-and-test)
 [![Zero Raw Secrets](https://img.shields.io/badge/Storage-Zero%20Raw%20Secrets-DE350B?style=flat-square)](#security-model)
 [![License: MIT](https://img.shields.io/badge/License-MIT-172B4D?style=flat-square)](LICENSE)
 
 ShipGate is a 100% Atlassian Forge app (**Runs on Atlassian**, zero external egress). It stops credentials from entering Jira and Confluence context that humans and AI agents read, computes a deterministic **Ship Confidence** score indexed directly into Jira JQL, enforces release readiness inside native Jira workflow transitions, and makes agent deploys and merges depend on a time-boxed, HMAC-signed release gate that only a human project admin can approve.
 
-Built for **Codegeist 2026**, category **Apps for Software Teams** (Bonus focus: **Best app with Atlassian MCP**).
+Built for **Codegeist 2026**, category **Apps for Software Teams** (Bonus prize: **Best Marketplace published app**, listing `com.keyrook.shipgate`, review ticket [`ECOHELP-195276`](https://ecosystem.atlassian.net/browse/ECOHELP-195276); also integrates Rovo agent/skill, 10 Atlassian MCP tools, and Teamwork Graph).
 
 ![Keyrook ShipGate project command center in Jira](docs/images/project-dashboard.png)
 
-> **Judge it in 3 minutes:** [Install Keyrook ShipGate (Production)](https://developer.atlassian.com/console/install/117ce2f5-4439-43e0-a658-e4bd1fbd51d0?signature=AYABeLZyel%2Bz1ygBb6XUTBV8YEoAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBe9wouKVW72ouVI0MC5x0yAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDJ882TdJlEmsE6MeTgIBEIA7IKUJxWrPgDfO6U5A%2FwTm3b84%2FEm2DDGXRhMkGvups5JU%2FKjyF1G3iNxn70bj7SPYsvP6JvtdBG4qd7MAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgGD1grqZLjT7%2FijZA4QFoyWAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMwb%2F8uG%2Fm4b3PEyILAgEQgDve3T7bkbDjFccFhiuqjmhDCE0E%2BM%2FUd%2FEaU5kQ7dkzeP7EpRgGChugyAWsDWdELuA%2F4I9V7JQ7D6T9YQAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAY99boTziUBkhujL8Ee7eRAAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAyOCoy6fpqxAtx672ECARCAO0n1FELKeBg4F7nqJnA2pwJVcQ%2FCLYeL1UFDJcT6SJhrtD86%2F4P5BS6TSE7r6%2B3QgFOAOGp4PMwjUaNvAgAAAAAMAAAQAAAAAAAAAAAAAAAAAB6oxfql28gRs3AXjv7TVpD%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADI%2BFjmSWS7FkzTRkkgDYD0Huj%2FGqtUnl1jVjCWo6hAke6eZG1PeKkWIkPcJvjJAyCrvG00XdNxg3I1rQ%2FFf2HmKksM%3D&product=jira&product=confluence) (shared with anyone; Jira required, Confluence optional)
+> **Judge it in 3 minutes:** [Install Keyrook ShipGate Eval (Unlicensed Production Build)](https://developer.atlassian.com/console/install/e52c9a1c-6cf8-4e16-acc0-39763fa91a6b?signature=AYABePKJjMveMjF6xn3%2FJ1FgBBkAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucB3HadLqxYiIMfCGp6%2F%2Fed2QAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDKKx6FhSqxOnb9%2FvyAIBEIA7TmEcMs1DoK%2BOZHgr7d7FI4TEU7jODZA6Pr7kDhS34fZ381CYOqTXRC99%2FdFfEtDx6uwjv6uJl7rOvMYAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHXU7HytocmvZHYSAM3iovyAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMTy9yY1o%2BKZaDPAfkAgEQgDvXGICy3OVFrwK0rO0HKWz3oUa6N9UUvJXGX%2F3cPRJghRDfU2caMaGTErVizJ1%2F68s%2FnsmLvQMdOUmEOAAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEASvhLn2%2Bnl5DuYpevUThhGYAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAylHfSADY8ytSxwzHICARCAO1oaluZmS9l2p1X1o9qli5%2FLdMLJIW3PowOeUreqlOslYK8UkB8hNtH79i73LonJeztVXoF%2BYXihE3HRAgAAAAAMAAAQAAAAAAAAAAAAAAAAAApvIiH1atvAgvTTmk0MiYT%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIzwJkBfUBm4JF2wkUKS%2BGYG1jQKg6VG5ezBBlwXhkPRPb7s0C9j%2FTul8GQNvOcWlLfVyvUXi3VEHBkIuBL2DN9XjM%3D&product=jira&product=confluence) (shared with anyone; Jira required, Confluence optional; identical code to Marketplace `4.0.0` with Forge licensing disabled per Atlassian's sharing policy while [`ECOHELP-195276`](https://ecosystem.atlassian.net/browse/ECOHELP-195276) is under Marketplace review)
 >
 > 1. Open **ShipGate** in any Jira project -> click **Create demo work item** (3 synthetic, never-issued credentials).
 > 2. Open the work item -> **View app actions -> ShipGate**: see **5/100, Blocked: leaked secrets**, masked previews, and provider rotation steps.
@@ -146,7 +147,9 @@ The ten Rovo and MCP tools are: `evaluate-release-readiness`, `evaluate-release-
 
 ## Try it as a judge
 
-> **Installation link:** [Install Keyrook ShipGate](https://developer.atlassian.com/console/install/117ce2f5-4439-43e0-a658-e4bd1fbd51d0?signature=AYABeLZyel%2Bz1ygBb6XUTBV8YEoAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBe9wouKVW72ouVI0MC5x0yAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDJ882TdJlEmsE6MeTgIBEIA7IKUJxWrPgDfO6U5A%2FwTm3b84%2FEm2DDGXRhMkGvups5JU%2FKjyF1G3iNxn70bj7SPYsvP6JvtdBG4qd7MAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgGD1grqZLjT7%2FijZA4QFoyWAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMwb%2F8uG%2Fm4b3PEyILAgEQgDve3T7bkbDjFccFhiuqjmhDCE0E%2BM%2FUd%2FEaU5kQ7dkzeP7EpRgGChugyAWsDWdELuA%2F4I9V7JQ7D6T9YQAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAY99boTziUBkhujL8Ee7eRAAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAyOCoy6fpqxAtx672ECARCAO0n1FELKeBg4F7nqJnA2pwJVcQ%2FCLYeL1UFDJcT6SJhrtD86%2F4P5BS6TSE7r6%2B3QgFOAOGp4PMwjUaNvAgAAAAAMAAAQAAAAAAAAAAAAAAAAAB6oxfql28gRs3AXjv7TVpD%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADI%2BFjmSWS7FkzTRkkgDYD0Huj%2FGqtUnl1jVjCWo6hAke6eZG1PeKkWIkPcJvjJAyCrvG00XdNxg3I1rQ%2FFf2HmKksM%3D&product=jira&product=confluence) (production, shared with anyone; Jira required, Confluence optional)
+> **Installation link (Unlicensed Codegeist Eval Build):** [Install Keyrook ShipGate Eval](https://developer.atlassian.com/console/install/e52c9a1c-6cf8-4e16-acc0-39763fa91a6b?signature=AYABePKJjMveMjF6xn3%2FJ1FgBBkAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucB3HadLqxYiIMfCGp6%2F%2Fed2QAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDKKx6FhSqxOnb9%2FvyAIBEIA7TmEcMs1DoK%2BOZHgr7d7FI4TEU7jODZA6Pr7kDhS34fZ381CYOqTXRC99%2FdFfEtDx6uwjv6uJl7rOvMYAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHXU7HytocmvZHYSAM3iovyAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMTy9yY1o%2BKZaDPAfkAgEQgDvXGICy3OVFrwK0rO0HKWz3oUa6N9UUvJXGX%2F3cPRJghRDfU2caMaGTErVizJ1%2F68s%2FnsmLvQMdOUmEOAAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEASvhLn2%2Bnl5DuYpevUThhGYAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAylHfSADY8ytSxwzHICARCAO1oaluZmS9l2p1X1o9qli5%2FLdMLJIW3PowOeUreqlOslYK8UkB8hNtH79i73LonJeztVXoF%2BYXihE3HRAgAAAAAMAAAQAAAAAAAAAAAAAAAAAApvIiH1atvAgvTTmk0MiYT%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIzwJkBfUBm4JF2wkUKS%2BGYG1jQKg6VG5ezBBlwXhkPRPb7s0C9j%2FTul8GQNvOcWlLfVyvUXi3VEHBkIuBL2DN9XjM%3D&product=jira&product=confluence) (production, shared with anyone; Jira required, Confluence optional)
+>
+> **Atlassian Marketplace Listing (`4.0.0`, Paid via Atlassian, Free up to 10 users):** [`com.keyrook.shipgate`](https://marketplace.atlassian.com/apps/1801021924) (App ID `ari:cloud:ecosystem::app/117ce2f5-4439-43e0-a658-e4bd1fbd51d0`, Marketplace Review Ticket [`ECOHELP-195276`](https://ecosystem.atlassian.net/browse/ECOHELP-195276)). Because Atlassian disables direct install links once a Forge app is submitted to Marketplace, the unlicensed Eval clone above (`ari:cloud:ecosystem::app/e52c9a1c-6cf8-4e16-acc0-39763fa91a6b`) runs the exact same production codebase without licensing enforcement so judges can install and evaluate immediately.
 
 ShipGate needs Jira and works with Confluence. It is one installation that covers both (`app.compatibility`: Jira required, Confluence optional).
 
@@ -169,8 +172,14 @@ ShipGate needs Jira and works with Confluence. It is one installation that cover
 2. **Claude Code** (tested):
 
    ```bash
+   # Marketplace production app (117ce2f5-...):
    claude mcp add --transport http shipgate https://mcp.atlassian.com/forge/117ce2f5-4439-43e0-a658-e4bd1fbd51d0
+
+   # Unlicensed Codegeist Eval clone (e52c9a1c-...):
+   claude mcp add --transport http shipgate-eval https://mcp.atlassian.com/forge/e52c9a1c-6cf8-4e16-acc0-39763fa91a6b
    ```
+
+   (You can also copy the exact URL for your installed app directly from the in-app **MCP & agents** tab in Jira.)
 
    Run `/mcp` in Claude Code, choose `shipgate`, then **Authenticate**. Pick your site on the consent screen and accept.
    Any remote Streamable HTTP MCP client connects with the same URL and Atlassian OAuth 2.1 (verified end to end with Claude Code). Ready-to-copy client configs for Claude Code, Cursor, VS Code / GitHub Copilot, and Kiro live in [`examples/mcp/`](examples/mcp/).
@@ -229,7 +238,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs the typecheck and the tests (287 tests across 24 test suites).
+`npm run check` runs the typecheck and the tests (290 tests across 25 test suites).
 
 ```bash
 forge lint
