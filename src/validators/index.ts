@@ -5,6 +5,7 @@
  * block moving leaky or unapproved work items into Review, Staging, or Done.
  * Fails closed on errors without ever echoing secret values.
  */
+import { isLicenseBlocked } from '../core/license';
 import { validateWorkflowTransition } from '../services/shipgate';
 
 export interface WorkflowValidatorEvent {
@@ -17,10 +18,18 @@ export interface WorkflowValidatorResult {
   errorMessage?: string;
 }
 
-export async function validateReleaseGateTransition(event: WorkflowValidatorEvent): Promise<WorkflowValidatorResult> {
+export async function validateReleaseGateTransition(
+  event: WorkflowValidatorEvent,
+  context?: unknown,
+): Promise<WorkflowValidatorResult> {
+  if (isLicenseBlocked(context)) return { result: true };
   return validateWorkflowTransition(event?.issue?.key, 'release-gate');
 }
 
-export async function validateNoLeakedSecretsTransition(event: WorkflowValidatorEvent): Promise<WorkflowValidatorResult> {
+export async function validateNoLeakedSecretsTransition(
+  event: WorkflowValidatorEvent,
+  context?: unknown,
+): Promise<WorkflowValidatorResult> {
+  if (isLicenseBlocked(context)) return { result: true };
   return validateWorkflowTransition(event?.issue?.key, 'secrets-only');
 }

@@ -1,6 +1,6 @@
 # Keyrook ShipGate terms of service
 
-_Last updated: December 5, 2026_
+_Last updated: December 9, 2026_
 
 These terms apply to your use of the Keyrook ShipGate app ("ShipGate", "the app"), an Atlassian Forge app provided by Keyrook (BRICK IT ALL LLC) ("Keyrook", "we", "us"). By installing or using ShipGate, you agree to these terms on behalf of yourself or the organisation you represent. If you do not agree, do not install or use the app.
 
@@ -12,7 +12,7 @@ ShipGate scans Jira work items and Confluence pages for exposed credentials and 
 
 ## 2. Price and availability
 
-ShipGate is currently offered free of charge as a preview. We may change, suspend or discontinue the app, or introduce paid plans, with reasonable notice where practical. Paid plans would apply only if you accept them.
+ShipGate is distributed on the Atlassian Marketplace as a Paid via Atlassian Cloud app (free for teams of up to 10 users with a 30-day evaluation trial, and per-user subscription pricing published on the Atlassian Marketplace for larger teams). Billing, renewals, refunds and cancellations are managed through Atlassian according to Atlassian's Marketplace Terms of Use. Evaluation and open-source self-hosted builds remain licensed under the MIT License in Section 6.
 
 ## 3. Your responsibilities
 

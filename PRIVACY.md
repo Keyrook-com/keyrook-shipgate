@@ -1,6 +1,6 @@
 # Keyrook ShipGate privacy policy
 
-_Last updated: December 8, 2026_
+_Last updated: December 9, 2026_
 
 This policy explains what data the Keyrook ShipGate app ("ShipGate", "the app") processes and stores when it is installed on an Atlassian Cloud site. It is provided by Keyrook (BRICK IT ALL LLC) ("Keyrook", "we", "us").
 
@@ -18,8 +18,8 @@ To scan for secrets and calculate release readiness, ShipGate reads the followin
 
 - Jira work items: summary, description, comments, status, assignee, project, and links to other work items and to Confluence pages.
 - Confluence pages: title and content of pages that are scanned or linked from a work item.
-- Teamwork Graph: owners of linked Confluence pages, and pull requests linked to a work item.
-- Your accessible Jira projects list, when configuring the ShipGate dashboard gadget.
+- Teamwork Graph: owners and creators of linked Confluence pages, pull requests linked to a work item, and the assignee's aggregate assigned work-item count (owner workload).
+- Your accessible Jira projects list and `BROWSE_PROJECTS` permissions, to scope project metrics and configure the ShipGate dashboard gadget.
 - Your project permissions, to check whether you may approve a release gate.
 
 ShipGate processes this content in memory while the scan, evaluation, workflow validation, or pre-paste sanitization runs. Text submitted to the **Pre-paste sanitizer** tab or the `sanitize-before-post` Rovo/MCP action is scrubbed in memory only and is never stored or logged. ShipGate does not keep copies of raw content, except for the items listed in the next section.
@@ -34,7 +34,7 @@ ShipGate stores the following in the app's Forge hosted storage for your site's 
 | Confluence page scan | Page ID, the title with any secrets redacted, scan time, and the findings |
 | Finding | Detector and severity, location (for example "description, line 4"), masked preview, keyed fingerprint, status, first and last seen times, and, once resolved, the rotation or dismissal time, redacted dismissal reason, and the **account ID** of the person who marked it rotated or dismissed |
 | Release gate request | Work item key, scope, requested lifetime and uses, a hash of the risk context, the time, and the requester's **account ID** |
-| Release gate | The same fields, plus the approver's **account ID**, a cryptographic signature, the number of uses, and, if revoked, the time, the revoker's **account ID** and the reason they typed |
+| Release gate | The same fields, plus the approver's **account ID**, a zero-secret approval snapshot (open finding keys and blocker keys for drift diffing), a cryptographic signature, the number of uses, and, if revoked, the time, the revoker's **account ID** and the reason they typed |
 | Audit event | Time, event type, the **account ID** of the person or agent that acted, work item key, gate ID, short details with any secrets redacted (such as a denial or revocation reason, or which policy settings changed), and hash-chain values |
 | Project policy | The project's ShipGate settings (minimum score, runbook rule, auto-comment alert toggle, four-eyes separate-approver toggle, strict medium-blocking toggle, default gate lifetime and uses), when they last changed, and the **account ID** of the admin who changed them |
 | Installation key | A random cryptographic key in Forge secret storage, used to compute fingerprints and sign gates |

@@ -7,6 +7,7 @@
  * `context.principal.accountId` is the authenticated user. Authorization
  * always uses the latter; inputs are untrusted.
  */
+import { isLicenseBlocked, LICENSE_INACTIVE_MESSAGE } from '../core/license';
 import { evaluationForAgents, toErrorResult } from '../services/responses';
 import * as shipgate from '../services/shipgate';
 
@@ -31,8 +32,11 @@ const optionalInt = (value: unknown): number | undefined => {
   return Number.isFinite(n) ? Math.trunc(n) : undefined;
 };
 
-async function run<T>(work: () => Promise<T>): Promise<T | ReturnType<typeof toErrorResult>> {
+async function run<T>(context: unknown, work: () => Promise<T>): Promise<T | ReturnType<typeof toErrorResult>> {
   try {
+    if (isLicenseBlocked(context)) {
+      throw new shipgate.ShipGateError('LICENSE_INACTIVE', LICENSE_INACTIVE_MESSAGE);
+    }
     return await work();
   } catch (error) {
     return toErrorResult(error);
@@ -40,10 +44,10 @@ async function run<T>(work: () => Promise<T>): Promise<T | ReturnType<typeof toE
 }
 
 export const evaluateReleaseReadiness = (payload: ActionPayload, context: unknown) =>
-  run(async () => evaluationForAgents(await shipgate.evaluate(issueKeyFrom(payload), caller(payload, context))));
+  run(context, async () => evaluationForAgents(await shipgate.evaluate(issueKeyFrom(payload), caller(payload, context))));
 
 export const scanIssueAndDocs = (payload: ActionPayload, context: unknown) =>
-  run(async () => {
+  run(context, async () => {
     const who = caller(payload, context);
     const pageId = typeof payload?.pageId === 'string' && payload.pageId ? payload.pageId : payload?.context?.confluence?.contentId;
     if (!issueKeyFrom(payload) && pageId) {
@@ -68,7 +72,7 @@ export const scanIssueAndDocs = (payload: ActionPayload, context: unknown) =>
   });
 
 export const requestReleaseGate = (payload: ActionPayload, context: unknown) =>
-  run(async () => {
+  run(context, async () => {
     const result = await shipgate.requestGate(
       {
         issueKey: issueKeyFrom(payload),
@@ -102,13 +106,13 @@ const gateInput = (payload: ActionPayload) => ({
 });
 
 export const verifyReleaseGate = (payload: ActionPayload, context: unknown) =>
-  run(async () => ({ ok: true, ...(await shipgate.checkGate(gateInput(payload), caller(payload, context), { consume: false })) }));
+  run(context, async () => ({ ok: true, ...(await shipgate.checkGate(gateInput(payload), caller(payload, context), { consume: false })) }));
 
 export const consumeReleaseGate = (payload: ActionPayload, context: unknown) =>
-  run(async () => ({ ok: true, ...(await shipgate.checkGate(gateInput(payload), caller(payload, context), { consume: true })) }));
+  run(context, async () => ({ ok: true, ...(await shipgate.checkGate(gateInput(payload), caller(payload, context), { consume: true })) }));
 
 export const reviewProjectHygiene = (payload: ActionPayload, context: unknown) =>
-  run(async () => {
+  run(context, async () => {
     const fromInput = typeof payload?.projectKey === 'string' ? payload.projectKey.trim().toUpperCase() : '';
     const fromIssue = typeof payload?.context?.jira?.issueKey === 'string' ? payload.context.jira.issueKey.replace(/-\d+$/, '') : '';
     const overview = await shipgate.projectOverview(fromInput || fromIssue, caller(payload, context));
@@ -130,13 +134,13 @@ export const reviewProjectHygiene = (payload: ActionPayload, context: unknown) =
   });
 
 export const revokeReleaseGate = (payload: ActionPayload, context: unknown) =>
-  run(async () => {
+  run(context, async () => {
     const result = await shipgate.revokeGate({ ...gateInput(payload), reason: payload?.reason }, caller(payload, context));
     return { ok: true, revoked: true, alreadyRevoked: result.alreadyRevoked, gate: result.gate };
   });
 
 export const sanitizeBeforePost = (payload: ActionPayload, context: unknown) =>
-  run(async () => {
+  run(context, async () => {
     const issueKey = typeof payload?.context?.jira?.issueKey === 'string' ? payload.context.jira.issueKey : '';
     const projectKey = issueKey ? issueKey.replace(/-\d+$/, '').toUpperCase() : undefined;
     const res = await shipgate.sanitizeDraft(payload?.text, caller(payload, context), projectKey);
@@ -161,7 +165,7 @@ export const sanitizeBeforePost = (payload: ActionPayload, context: unknown) =>
   });
 
 export const exportReleaseAttestation = (payload: ActionPayload, context: unknown) =>
-  run(async () => {
+  run(context, async () => {
     const who = caller(payload, context);
     const issueKey = issueKeyFrom(payload);
     const projectKey = typeof payload?.projectKey === 'string' ? payload.projectKey.trim().toUpperCase() : '';
@@ -174,7 +178,7 @@ export const exportReleaseAttestation = (payload: ActionPayload, context: unknow
   });
 
 export const evaluateReleaseVersion = (payload: ActionPayload, context: unknown) =>
-  run(async () => {
+  run(context, async () => {
     const fromInput = typeof payload?.projectKey === 'string' ? payload.projectKey.trim().toUpperCase() : '';
     const fromIssue = typeof payload?.context?.jira?.issueKey === 'string' ? payload.context.jira.issueKey.replace(/-\d+$/, '') : '';
     const result = await shipgate.evaluateReleaseVersion(

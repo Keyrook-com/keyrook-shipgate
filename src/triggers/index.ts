@@ -4,6 +4,7 @@
  * new secret appears. `filter.ignoreSelf` in the manifest stops our own label
  * update from re-triggering a scan.
  */
+import { isLicenseBlocked, LICENSE_INACTIVE_MESSAGE } from '../core/license';
 import { runPersonalDataReport } from '../services/privacy';
 import { handleIssueEvent, handlePageEvent, pageBylineProperties } from '../services/shipgate';
 
@@ -17,7 +18,8 @@ interface ConfluenceEvent {
   content?: { id?: string | number; type?: string };
 }
 
-export async function onJiraIssueEvent(event: JiraEvent): Promise<void> {
+export async function onJiraIssueEvent(event: JiraEvent, context?: unknown): Promise<void> {
+  if (isLicenseBlocked(context)) return;
   const issueKey = event?.issue?.key;
   if (!issueKey) return;
   try {
@@ -29,7 +31,8 @@ export async function onJiraIssueEvent(event: JiraEvent): Promise<void> {
   }
 }
 
-export async function onConfluencePageEvent(event: ConfluenceEvent): Promise<void> {
+export async function onConfluencePageEvent(event: ConfluenceEvent, context?: unknown): Promise<void> {
+  if (isLicenseBlocked(context)) return;
   const pageId = event?.content?.id;
   if (pageId === undefined || (event.content?.type && event.content.type !== 'page')) return;
   try {
@@ -43,8 +46,11 @@ export async function onConfluencePageEvent(event: ConfluenceEvent): Promise<voi
 /** Dynamic properties for the Confluence content byline item: shows live secret count or Clean without clicking. */
 export async function onConfluenceBylineProperties(
   payload?: { content?: { id?: string | number }; extension?: { content?: { id?: string | number } } },
-  context?: { extension?: { content?: { id?: string | number } } },
+  context?: { extension?: { content?: { id?: string | number } }; license?: { active?: boolean } },
 ): Promise<{ title: string; tooltip: string }> {
+  if (isLicenseBlocked(context)) {
+    return { title: 'ShipGate · License inactive', tooltip: LICENSE_INACTIVE_MESSAGE };
+  }
   const pageId = payload?.extension?.content?.id ?? payload?.content?.id ?? context?.extension?.content?.id;
   return pageBylineProperties(pageId);
 }

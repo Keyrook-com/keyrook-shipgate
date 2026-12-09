@@ -6,6 +6,7 @@
 import Resolver from '@forge/resolver';
 import { projectKeyOf as projectOfIssue } from '../core/ari';
 import { isIssueKey } from '../core/gate-engine';
+import { isLicenseBlocked, LICENSE_INACTIVE_MESSAGE } from '../core/license';
 import { toErrorResult } from '../services/responses';
 import * as shipgate from '../services/shipgate';
 
@@ -47,6 +48,9 @@ function issueKeyInView(payload: Record<string, unknown>, context: Ctx): string 
 function define(name: string, handler: (payload: Record<string, unknown>, context: Ctx) => Promise<unknown>) {
   resolver.define(name, async ({ payload, context }) => {
     try {
+      if (isLicenseBlocked(context)) {
+        throw new shipgate.ShipGateError('LICENSE_INACTIVE', LICENSE_INACTIVE_MESSAGE);
+      }
       return { ok: true, data: await handler((payload ?? {}) as Record<string, unknown>, context as Ctx) };
     } catch (error) {
       return toErrorResult(error);

@@ -79,7 +79,7 @@ export interface Caller {
   cloudId?: string;
 }
 
-export type ShipGateErrorCode = 'NOT_FOUND' | 'FORBIDDEN' | 'INVALID_INPUT' | 'BLOCKED' | 'CONFLICT';
+export type ShipGateErrorCode = 'NOT_FOUND' | 'FORBIDDEN' | 'INVALID_INPUT' | 'BLOCKED' | 'CONFLICT' | 'LICENSE_INACTIVE';
 
 export class ShipGateError extends Error {
   constructor(

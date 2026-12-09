@@ -1,5 +1,7 @@
 app:
   id: ari:cloud:ecosystem::app/117ce2f5-4439-43e0-a658-e4bd1fbd51d0
+  licensing:
+    enabled: true
   # One installation for both products, so the Jira panel, Rovo and the external MCP endpoint all read
   # the same storage and the same gate-signing key. Without this, Jira and Confluence are two installations
   # with separate storage, and a gate approved in Jira is invisible to MCP calls (see docs/PLATFORM_NOTES.md).
