@@ -1972,57 +1972,17 @@ function ProjectPage() {
         </Stat>
       </Inline>
 
-      {showPostureChart || chartData.length > 0 ? (
-        <Inline space="space.200" shouldWrap alignBlock="stretch">
-          {showPostureChart ? (
-            <Box xcss={chartCard}>
-              <BarChart
-                title="Project release posture"
-                subtitle="Live secret hygiene and release gate activity"
-                data={postureData}
-                xAccessor="metric"
-                yAccessor="count"
-                colorAccessor="metric"
-                height={260}
-              />
-            </Box>
-          ) : null}
-          {chartData.length > 0 ? (
-            <Box xcss={chartCard}>
-              <PieChart
-                title="Open secrets by severity"
-                subtitle="Exposed credentials awaiting rotation"
-                data={chartData}
-                colorAccessor="severity"
-                valueAccessor="count"
-                labelAccessor="severity"
-                showMarkLabels
-                height={260}
-              />
-            </Box>
-          ) : null}
-        </Inline>
-      ) : null}
-
-      {showPostureChart && trendData.length > 0 ? (
-        <Box xcss={chartCard}>
-          <LineChart
-            title="30-day hygiene & secret burn-down"
-            subtitle={`Daily UTC snapshots (${trendPoints.length} day${trendPoints.length === 1 ? '' : 's'} tracked)`}
-            data={trendData}
-            xAccessor="date"
-            yAccessor="value"
-            colorAccessor="series"
-            height={220}
-          />
-        </Box>
-      ) : null}
-
       <Tabs id="shipgate-project-tabs" selected={tab} onChange={(index: number) => setTab(index)}>
         <TabList>
-          <Tab>Riskiest work items</Tab>
-          <Tab>Recent findings</Tab>
-          <Tab>{`Release gates (${summary.gates.ACTIVE} active, ${summary.gates.pending} waiting)`}</Tab>
+          <Tab>Overview</Tab>
+          <Tab>{totalOpen > 0 ? `Findings (${totalOpen} open)` : 'Findings'}</Tab>
+          <Tab>
+            {summary.gates.pending > 0
+              ? `Release gates (${summary.gates.pending} waiting)`
+              : summary.gates.ACTIVE > 0
+                ? `Release gates (${summary.gates.ACTIVE} active)`
+                : 'Release gates'}
+          </Tab>
           <Tab>Release trains</Tab>
           <Tab>Pre-paste sanitizer</Tab>
           <Tab>Audit trail</Tab>
@@ -2032,51 +1992,102 @@ function ProjectPage() {
 
         <TabPanel>
           <Box paddingBlock="space.150">
-            <Stack space="space.150">
-              <Inline space="space.150" alignBlock="center" shouldWrap>
-                <Text size="small" weight="bold">
-                  Quick JQL filters:
+            <Stack space="space.200">
+              {showPostureChart || chartData.length >= 2 ? (
+                <Inline space="space.200" shouldWrap alignBlock="stretch">
+                  {showPostureChart ? (
+                    <Box xcss={chartCard}>
+                      <BarChart
+                        title="Project release posture"
+                        subtitle="Live secret hygiene and release gate activity"
+                        data={postureData}
+                        xAccessor="metric"
+                        yAccessor="count"
+                        colorAccessor="metric"
+                        height={240}
+                      />
+                    </Box>
+                  ) : null}
+                  {chartData.length >= 2 ? (
+                    <Box xcss={chartCard}>
+                      <PieChart
+                        title="Open secrets by severity"
+                        subtitle="Exposed credentials awaiting rotation"
+                        data={chartData}
+                        colorAccessor="severity"
+                        valueAccessor="count"
+                        labelAccessor="severity"
+                        showMarkLabels
+                        height={240}
+                      />
+                    </Box>
+                  ) : null}
+                </Inline>
+              ) : null}
+
+              {showPostureChart && trendPoints.length >= 2 ? (
+                <Box xcss={chartCard}>
+                  <LineChart
+                    title="30-day hygiene & secret burn-down"
+                    subtitle={`Daily UTC snapshots (${trendPoints.length} days tracked)`}
+                    data={trendData}
+                    xAccessor="date"
+                    yAccessor="value"
+                    colorAccessor="series"
+                    height={220}
+                  />
+                </Box>
+              ) : null}
+
+              <Stack space="space.150">
+                <Inline spread="space-between" alignBlock="center" shouldWrap>
+                  <Heading size="small">Riskiest work items</Heading>
+                  <Inline space="space.150" alignBlock="center" shouldWrap>
+                    <Text size="small" weight="bold">
+                      Quick JQL filters:
+                    </Text>
+                    <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateVerdict = "BLOCKED_SECRETS"`)}`}>
+                      Blocked by secrets
+                    </Link>
+                    <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateVerdict = "NEEDS_SIGNOFF"`)}`}>
+                      Needs sign-off
+                    </Link>
+                    <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateVerdict = "SHIP_READY"`)}`}>
+                      Ship ready
+                    </Link>
+                    <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateOpenSecrets > 0`)}`}>
+                      Open secrets &gt; 0
+                    </Link>
+                  </Inline>
+                </Inline>
+                <DynamicTable
+                  head={{
+                    cells: [
+                      { key: 'issue', content: 'Work item' },
+                      { key: 'summary', content: 'Summary' },
+                      { key: 'critical', content: 'Critical' },
+                      { key: 'high', content: 'High' },
+                      { key: 'medium', content: 'Medium' },
+                    ],
+                  }}
+                  rows={summary.riskiestIssues.map((i) => ({
+                    key: i.issueKey,
+                    cells: [
+                      { key: 'issue', content: <IssueLink issueKey={i.issueKey} /> },
+                      { key: 'summary', content: i.summary },
+                      { key: 'critical', content: String(i.open.CRITICAL) },
+                      { key: 'high', content: String(i.open.HIGH) },
+                      { key: 'medium', content: String(i.open.MEDIUM) },
+                    ],
+                  }))}
+                  emptyView={<Text>No work item has open secrets.</Text>}
+                />
+                <Text size="small" color="color.text.subtlest">
+                  Search across Jira using <Code>shipgateVerdict</Code>, <Code>shipgateScore</Code>,{' '}
+                  <Code>shipgateOpenSecrets</Code>, and <Code>shipgateActiveGates</Code>, or pin the ShipGate: Secret &amp; Release Hygiene
+                  gadget to any Jira Dashboard.
                 </Text>
-                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateVerdict = "BLOCKED_SECRETS"`)}`}>
-                  Blocked by secrets
-                </Link>
-                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateVerdict = "NEEDS_SIGNOFF"`)}`}>
-                  Needs sign-off
-                </Link>
-                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateVerdict = "SHIP_READY"`)}`}>
-                  Ship ready
-                </Link>
-                <Link href={`/issues/?jql=${encodeURIComponent(`project = "${summary.projectKey}" AND shipgateOpenSecrets > 0`)}`}>
-                  Open secrets &gt; 0
-                </Link>
-              </Inline>
-              <DynamicTable
-                head={{
-                  cells: [
-                    { key: 'issue', content: 'Work item' },
-                    { key: 'summary', content: 'Summary' },
-                    { key: 'critical', content: 'Critical' },
-                    { key: 'high', content: 'High' },
-                    { key: 'medium', content: 'Medium' },
-                  ],
-                }}
-                rows={summary.riskiestIssues.map((i) => ({
-                  key: i.issueKey,
-                  cells: [
-                    { key: 'issue', content: <IssueLink issueKey={i.issueKey} /> },
-                    { key: 'summary', content: i.summary },
-                    { key: 'critical', content: String(i.open.CRITICAL) },
-                    { key: 'high', content: String(i.open.HIGH) },
-                    { key: 'medium', content: String(i.open.MEDIUM) },
-                  ],
-                }))}
-                emptyView={<Text>No work item has open secrets.</Text>}
-              />
-              <Text size="small" color="color.text.subtlest">
-                Search across Jira using <Code>shipgateVerdict</Code>, <Code>shipgateScore</Code>,{' '}
-                <Code>shipgateOpenSecrets</Code>, and <Code>shipgateActiveGates</Code>, or pin the ShipGate: Secret &amp; Release Hygiene
-                gadget to any Jira Dashboard.
-              </Text>
+              </Stack>
             </Stack>
           </Box>
         </TabPanel>

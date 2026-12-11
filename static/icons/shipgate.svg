@@ -1,4 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" role="img" aria-label="ShipGate">
-  <path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z" fill="#0C66E4"/>
-  <path d="M8.5 12.2 11 14.7l4.8-5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 100 100" fill="none" role="img" aria-label="Keyrook ShipGate">
+  <title>Keyrook ShipGate</title>
+  <path d="M14.6 85 C14.5 69 14.5 55 14.8 43.5 C15.4 28 29.2 18 50 12.5 C70.8 18 84.6 28 85.2 43.5 C85.5 55 85.5 69 85.4 85" stroke="#3465CE" stroke-width="10.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M34 45.5 C34 57.2 34 68.8 34 80.5" stroke="#ECAE1A" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M50 35.5 C50 50.5 50 65.5 50 80.5" stroke="#DD4839" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M66 45.5 C66 57.2 66 68.8 66 80.5" stroke="#2E9D57" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

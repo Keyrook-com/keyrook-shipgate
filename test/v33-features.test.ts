@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { adf, fakeKvs, fakeSite } from './helpers/forge-fakes';
 import { makeRandom } from './helpers/synthetic';
 
@@ -33,6 +33,11 @@ const invokeResolver = (functionKey: string, payload: Record<string, unknown>, e
 beforeEach(() => {
   fakeSite.reset();
   fakeKvs.reset();
+  vi.spyOn(Date, 'now').mockReturnValue(T0 + 1_000);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('v3.3.0 JQL entity property (shipgate-readiness)', () => {

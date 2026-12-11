@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { adf, fakeKvs, fakeSite } from './helpers/forge-fakes';
 import { makeRandom } from './helpers/synthetic';
 
@@ -27,6 +27,11 @@ const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 beforeEach(() => {
   fakeSite.reset();
   fakeKvs.reset();
+  vi.spyOn(Date, 'now').mockReturnValue(T0 + 1_000);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('Jira workflow validators', () => {
@@ -72,7 +77,7 @@ describe('Jira workflow validators', () => {
     expect(step2.errorMessage).toContain('NEEDS_SIGNOFF');
 
     // 3. Approve gate -> SHIP_READY -> transition allowed
-    await approveGate({ issueKey: 'SHIP-20', scope: 'prod-release', ttlMinutes: 60, maxUses: 1 }, LEAD, Date.now());
+    await approveGate({ issueKey: 'SHIP-20', scope: 'prod-release', ttlMinutes: 60, maxUses: 1 }, LEAD, T0 + 2);
     const step3 = await validateReleaseGateTransition({ issue: { key: 'SHIP-20' } });
     expect(step3).toEqual({ result: true });
 

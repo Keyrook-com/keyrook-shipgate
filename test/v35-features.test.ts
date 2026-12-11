@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { adf, fakeKvs, fakeSite } from './helpers/forge-fakes';
 import { makeRandom } from './helpers/synthetic';
 
@@ -43,6 +43,11 @@ function auditEvents(scope: string) {
 beforeEach(() => {
   fakeSite.reset();
   fakeKvs.reset();
+  vi.spyOn(Date, 'now').mockReturnValue(T0 + 1_000);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('v3.5.0 false-positive dismiss & auto-unlabel', () => {

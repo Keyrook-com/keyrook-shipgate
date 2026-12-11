@@ -47,16 +47,14 @@ ShipGate puts a gate where that context lives:
 
 ## What ShipGate does
 
-### Secret firewall and pre-paste sanitizer
+### Secret firewall and in-place redaction
 
-- **54 built-in credential detectors + Custom Enterprise Token Prefixes + opt-in Compliance PII/PCI Pack (zero ReDoS):** AWS (access keys, secret keys, SigV4 presigned URLs), GitHub (classic, fine-grained, OAuth, App), GitLab, OpenAI, Anthropic, xAI, Groq, Perplexity, Stripe (live, test, and webhook secrets), Slack, Discord, Cloudflare, Atlassian, Bitbucket, Google (API key, OAuth secret, GCP service account JSON), npm, PyPI, SendGrid, Twilio, Hugging Face, Azure (Storage account key, SAS token URLs), DigitalOcean, Shopify, Linear, Supabase, HashiCorp Vault, Grafana Cloud, Postman, Datadog, Vercel, Sentry, Resend, Telegram, base64 Kubernetes Secret YAML `data:` blocks, base64 Docker `config.json` auth entries, URL query-string secrets, HTTP `Authorization: Basic` / `Bearer` headers, `curl -u` credentials, private keys, JWTs, database connection strings with passwords, secret-looking values assigned to credential variables, plus up to 10 organization-specific literal token prefixes configured in **Policy** (such as `acme_sk_` or `corp_live_`, scanned linearly in `O(n)` with zero regex/ReDoS risk), and an opt-in **Compliance PII & PCI Pack** (Luhn-validated payment cards, contextual US SSNs, and ISO 13616 Mod-97 validated IBANs).
-- **Automatic scanning across Jira custom fields, historical JQL backfill & auto-cleanup:** runs on Jira issue create, update, and comment events (covering summaries, descriptions, comments, and `customfield_*` text/ADF fields), Confluence page create and update events, and on-demand **Historical JQL backfill** scans (last 90 days or project-scoped custom JQL, up to 50 work items per pass). Any work item with an open blocking finding gets the label `shipgate-secret-alert`, and ShipGate automatically removes the label once all blocking secrets are rotated or dismissed.
-- **Zero raw secrets at rest & Zero-Knowledge Secret Blast Radius:** stores only **keyed HMAC fingerprints and masked previews** (`ghp_****2O4o`). Because identical credentials leaked across multiple Jira work items or Confluence pages produce the same keyed HMAC fingerprint without storing raw values, ShipGate automatically surfaces the permission-filtered **blast radius** (every accessible sibling ticket and page sharing that credential) and lets engineers click **Rotate all (N)** once they revoke the key at its issuer.
-- **Zero-width obfuscation defense & rotation lifecycle:** strips invisible zero-width/soft-hyphen copy-paste characters (`\u200B`, `\u00AD`, `\uFEFF`) before matching so obfuscated tokens cannot evade detection or redaction. Deleting a value from Jira text does not un-leak it: a finding closes only when marked **rotated** (individually, per work item via **Mark all rotated**, or across its full HMAC blast radius via **Rotate all**) or **dismissed as a false positive** with a mandatory audited reason (high and critical Jira findings require a project admin to dismiss).
-- **Provider-specific remediation:** every finding includes exact rotation instructions (such as AWS IAM `aws iam delete-access-key` or GitHub PAT revocation) in the Jira panel, Confluence byline, and agent `howToFix` field.
-- **1-click In-place `Redact in Jira` + Pre-paste sanitizer (`Sanitize & comment` / `sanitize-before-post`):** scrub logs, stack traces, or `.env` blocks in memory BEFORE posting to Jira/Confluence, or click **Redact in Jira** on an already-exposed Jira summary, description, comment, or custom text/ADF field to surgically replace the leaked secret with `[REDACTED:<RULE>]` directly inside Jira (preserving tables, code blocks, headings, and non-secret links, using the signed-in user's own Jira edit permission, and logging `SECRET_REDACTED_IN_JIRA` to the SHA-256 audit chain) so Rovo and teammates immediately stop seeing raw credentials while keeping the finding open (`Removed, not rotated`) until rotated at the issuer.
-- **12-pattern Indirect Prompt-Injection & Exfiltration Shield (UI + MCP/Rovo):** scans untrusted Jira summaries, descriptions, comments, custom fields, and linked Confluence pages for prompt override attempts, Markdown image exfiltration URLs, shell `curl`/`wget` secret exfiltration, `<IMPORTANT>` / `<tool_call>` tool-poisoning tags, hidden HTML comment directives, and Base64-encoded injection payloads, surfacing live amber warnings in the Jira issue panel and `trustBoundary.promptInjectionWarnings` in MCP/Rovo responses.
-- **Optional auto-comment alert:** project admins can turn on **Auto-comment alert on new leaks** in the **Policy** tab (off by default) so ShipGate posts one redacted Jira warning comment with rotation steps whenever a new high or critical secret appears, without ever echoing the raw credential.
+- **54 built-in credential detectors:** covers cloud, AI, CI, and SaaS tokens (AWS keys and SigV4 URLs, GitHub, GitLab, OpenAI, Anthropic, xAI, Groq, Perplexity, Stripe, Slack, Discord, Cloudflare, Atlassian, Bitbucket, Google/GCP service accounts, npm, PyPI, SendGrid, Twilio, Hugging Face, Azure Storage and SAS URLs, DigitalOcean, Shopify, Linear, Supabase, Vault, Grafana, Postman, Datadog, Vercel, Sentry, Resend, Telegram), base64 Kubernetes `Secret` YAML and Docker `config.json` payloads, URL query secrets, `Authorization: Basic` / `Bearer` headers, `curl -u` credentials, private keys, JWTs, and database URIs.
+- **Custom prefixes and opt-in PII/PCI pack (zero ReDoS):** project admins can add up to 10 literal enterprise token prefixes (`acme_sk_`, `corp_live_`, scanned in linear `O(n)` time) and toggle on the **Compliance PII & PCI Pack** (Luhn payment cards, US SSNs, and ISO 13616 Mod-97 IBANs). Invisible zero-width characters (`\u200B`, `\u00AD`, `\uFEFF`) are stripped before matching.
+- **Custom fields, 90-day JQL backfill, and alert labels:** scans Jira summaries, descriptions, comments, and `customfield_*` text/ADF fields on create/edit/comment, Confluence pages on create/edit, and up to 50 historical issues per pass via **Historical backfill**. Work items with open high or critical leaks get `shipgate-secret-alert`, removed automatically once resolved.
+- **Zero raw secrets and HMAC blast radius:** stores only masked previews (`ghp_****2O4o`) and keyed HMAC-SHA256 fingerprints. Matching fingerprints across sibling Jira issues and Confluence pages surface the permission-filtered **blast radius** with one-click **Rotate all (N)** and provider-specific rotation steps (`howToFix`).
+- **1-click `Redact in Jira` and Pre-paste sanitizer:** scrub logs in memory before posting (`Sanitize & comment`, Confluence `Sanitize draft`, `sanitize-before-post`), or click **Redact in Jira** on an exposed issue field or comment to replace the raw token inside Jira ADF with `[REDACTED:<RULE>]` while keeping the finding open (`Removed, not rotated`) until rotated at its issuer.
+- **Prompt-injection shield and optional auto-comment:** flags 12 indirect prompt-injection and secret-exfiltration patterns across ticket and runbook text with an amber warning in Jira and `trustBoundary` metadata over Rovo/MCP. Project admins can also enable redacted warning comments on new leaks.
 
 ![Pre-paste sanitizer scrubbing synthetic credentials in memory](docs/images/prepaste-sanitizer.png)
 
@@ -164,7 +162,7 @@ ShipGate needs Jira and works with Confluence. It is one installation that cover
 8. Ask Rovo: open **Ask Rovo**, switch the agent to **ShipGate Guardian**, and ask *"Is this work item safe to ship right now?"* or *"Export a release attestation for this work item"*.
 9. Add a comment with the made-up value `SMOKE_TEST_TOKEN=Rk7mQ2vX9pL4tW8z`, then click **Check** on the gate again. It now fails closed with **DRIFT_DETECTED**: the signature is still genuine, but a new secret appeared after approval.
 10. Click **Export attestation** in the issue panel to copy a Markdown or JSON release attestation, then click **Revoke** on the gate with a reason. Open the project's **ShipGate -> Audit trail** tab to verify the hash chain and try **Export compliance report**, or open **Pre-paste sanitizer** and click **Load synthetic sample -> Sanitize text**.
-11. Try **Quick JQL filters** in the **Riskiest work items** tab (such as `shipgateVerdict = "BLOCKED_SECRETS"` or `shipgateOpenSecrets > 0`), pin **ShipGate: Secret & Release Hygiene** onto a Jira Dashboard, or attach **ShipGate: Require Ship Ready & Approved Gate** to a workflow transition in **Project settings -> Workflows**.
+11. Try **Quick JQL filters** in the **Overview** tab (such as `shipgateVerdict = "BLOCKED_SECRETS"` or `shipgateOpenSecrets > 0`), pin **ShipGate: Secret & Release Hygiene** onto a Jira Dashboard, or attach **ShipGate: Require Ship Ready & Approved Gate** to a workflow transition in **Project settings -> Workflows**.
 12. In Confluence, open any page to see the dynamic **ShipGate** byline (`Clean` or secret count) and try **Sanitize draft**, or type `/shipgate` to insert the tri-mode **ShipGate: Release Readiness** macro bound to a Jira work item (`PLAT-33510`), a Fix Version release train (`PLAT@v2.4.0`), or an entire Jira project (`PLAT`). When you are done, delete the demo work item.
 
 ## Connect a coding agent over MCP
@@ -192,24 +190,9 @@ The project page's **MCP & agents** tab shows the same setup with copy-ready com
 
 ## How it works
 
-```mermaid
-flowchart LR
-  subgraph Atlassian["Atlassian Cloud site"]
-    J[Jira work items<br/>and comments] -- avi events --> T[Triggers]
-    C[Confluence pages] -- avi events --> T
-    W[Jira workflow<br/>validators] -- transition check --> S
-    UI[Issue panel · Project page<br/>· Dashboard gadget · Byline] -- resolver --> S
-    R[Rovo agent<br/>ShipGate Guardian] -- 10 actions --> S
-    M[Atlassian MCP endpoint] -- 10 rovo:mcp tools --> S
-    T --> S[ShipGate service]
-    S -- REST asUser + JQL property --> J
-    S -- REST asUser --> C
-    S -- curated queries asUser --> G[(Teamwork Graph)]
-    S --> K[(Forge KVS<br/>findings · gates · audit)]
-    S --> X[(Forge secret store<br/>master key)]
-  end
-  A[Claude Code / Cursor / Kiro<br/>+ shipgate-preflight skill] -- OAuth 2.1 --> M
-```
+![Keyrook ShipGate zero-egress Forge architecture](docs/images/architecture.png)
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the cryptographic key-derivation model, `asUser()` permission matrix, prompt-injection trust boundary, and GDPR erasure design.
 
 | Path | Responsibility |
 |---|---|

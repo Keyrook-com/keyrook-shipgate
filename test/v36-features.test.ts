@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DETECTOR_COUNT, DETECTORS } from '../src/core/detectors';
 import { scanText, type ScanLocation } from '../src/core/secret-scanner';
 import { adf, fakeKvs, fakeSite } from './helpers/forge-fakes';
@@ -37,6 +37,11 @@ const invoke = (functionKey: string, payload: Record<string, unknown>, extension
 beforeEach(() => {
   fakeSite.reset();
   fakeKvs.reset();
+  vi.spyOn(Date, 'now').mockReturnValue(T0 + 1_000);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('v3.6.0 expanded detector catalogue', () => {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { adf, fakeKvs, fakeSite } from './helpers/forge-fakes';
 import { makeRandom } from './helpers/synthetic';
 
@@ -52,6 +52,11 @@ function cleanIssue(key: string) {
 beforeEach(() => {
   fakeSite.reset();
   fakeKvs.reset();
+  vi.spyOn(Date, 'now').mockReturnValue(T0 + 1_000);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('denying a gate request', () => {
