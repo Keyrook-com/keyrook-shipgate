@@ -58,6 +58,8 @@ ShipGate puts a gate where that context lives:
 
 ![Pre-paste sanitizer scrubbing synthetic credentials in memory](docs/images/prepaste-sanitizer.png)
 
+![1-click Redact in Jira marking a leaked GitHub token Removed, not rotated while keeping Ship Confidence blocked until rotation](docs/images/redact-in-jira.png)
+
 ### Ship Confidence, JQL indexing, and Jira Dashboard Gadget
 
 A deterministic 0-100 score with a factor breakdown and one of four verdicts: `SHIP_READY`, `NEEDS_SIGNOFF`, `BLOCKED_SECRETS`, `BLOCKED_DEPENDENCY`.
@@ -122,6 +124,8 @@ The verdict follows fixed rules, in order: any open critical or high secret give
 Every detection, rotation, false-positive dismissal, sanitized comment post, gate request, approval, denial, verification, use, rejection, revocation, and policy change is chained by SHA-256 hash to the event before it. The project page re-verifies up to 100 linked events with category filters (`All`, `Secrets & sanitizer`, `Release gates`, `Policy & privacy`) and surfaces "Audit chain verified", or flags the exact tampered sequence number.
 
 Click **Export attestation** on a work item, **Export compliance report** in the project **Audit trail** tab, or invoke `export-release-attestation` from Rovo or an MCP coding agent to generate copy-ready **Markdown** (for PR descriptions and Confluence release notes), **JSON** (for CI and SOC 2 `CC6.1` / `CC6.7` / `CC8.1` and ISO 27001 `A.8.24` / `A.8.32` change evidence), and **Audit log (CSV)** (RFC-4180 spreadsheet export of the hash-chained audit events) with masked findings, valid gate status, context hash, and the verified SHA-256 audit chain head.
+
+![Tamper-evident SHA-256 audit chain verified in Jira Project Page](docs/images/audit-chain.png)
 
 ## Where it shows up
 
