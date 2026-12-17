@@ -11,7 +11,7 @@
 
 ShipGate is a 100% Atlassian Forge app (**Runs on Atlassian**, zero external egress). It stops credentials from entering Jira and Confluence context that humans and AI agents read, computes a deterministic **Ship Confidence** score indexed directly into Jira JQL, enforces release readiness inside native Jira workflow transitions, and makes agent deploys and merges depend on a time-boxed, HMAC-signed release gate that only a human project admin can approve.
 
-Built for **Codegeist 2026**, category **Apps for Software Teams** (Bonus prize: **Best Marketplace published app**, listing `com.keyrook.shipgate`, review ticket [`ECOHELP-195276`](https://ecosystem.atlassian.net/browse/ECOHELP-195276); also integrates Rovo agent/skill, 10 Atlassian MCP tools, and Teamwork Graph).
+Built for **Codegeist 2026**, category **Apps for Software Teams** (Bonus prize: **Best app with Atlassian MCP**: 10 tools over `rovo:mcp` plus an [open-source agent skill](skills/shipgate-preflight); also a Rovo agent and skill, Teamwork Graph, and the Marketplace 4.x submission `com.keyrook.shipgate`, review ticket [`ECOHELP-195276`](https://ecosystem.atlassian.net/browse/ECOHELP-195276)).
 
 ![Keyrook ShipGate project command center in Jira](docs/images/project-dashboard.png)
 
