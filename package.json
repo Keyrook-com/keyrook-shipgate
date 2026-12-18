@@ -12,6 +12,9 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test",
+    "benchmark": "node tools/benchmark-scanner.mjs",
+    "playground:build": "node tools/build-playground.mjs",
+    "playground:check": "node tools/build-playground.mjs --check",
     "forge:lint": "forge lint"
   },
   "dependencies": {

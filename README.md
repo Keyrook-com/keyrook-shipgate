@@ -6,12 +6,24 @@
 [![Atlassian Marketplace](https://img.shields.io/badge/Atlassian%20Marketplace-Submitted%20(4.x)-0052CC?style=flat-square)](https://ecosystem.atlassian.net/browse/ECOHELP-195276)
 [![MCP & Rovo Tools](https://img.shields.io/badge/Atlassian%20MCP%20%26%20Rovo-10%20Tools-6554C0?style=flat-square)](#connect-a-coding-agent-over-mcp)
 [![Tests](https://img.shields.io/badge/Vitest-312%20Passing-00875A?style=flat-square)](#develop-and-test)
+[![Benchmark](https://img.shields.io/badge/Benchmark-97.9%25%20recall%20%C2%B7%203.0%25%20FP-00875A?style=flat-square)](docs/BENCHMARK.md)
 [![Zero Raw Secrets](https://img.shields.io/badge/Storage-Zero%20Raw%20Secrets-DE350B?style=flat-square)](#security-model)
 [![License: MIT](https://img.shields.io/badge/License-MIT-172B4D?style=flat-square)](LICENSE)
 
 ShipGate is a 100% Atlassian Forge app (**Runs on Atlassian**, zero external egress). It stops credentials from entering Jira and Confluence context that humans and AI agents read, computes a deterministic **Ship Confidence** score indexed directly into Jira JQL, enforces release readiness inside native Jira workflow transitions, and makes agent deploys and merges depend on a time-boxed, HMAC-signed release gate that only a human project admin can approve.
 
-Built for **Codegeist 2026**, category **Apps for Software Teams** (Bonus prize: **Best app with Atlassian MCP**: 10 tools over `rovo:mcp` plus an [open-source agent skill](skills/shipgate-preflight); also a Rovo agent and skill, Teamwork Graph, and the Marketplace 4.x submission `com.keyrook.shipgate`, review ticket [`ECOHELP-195276`](https://ecosystem.atlassian.net/browse/ECOHELP-195276)).
+Built for **Codegeist 2026**, category **Apps for Software Teams** (Bonus prize: **Best Marketplace published app**: the paid-via-Atlassian 4.x listing `com.keyrook.shipgate` with Forge licensing enabled, Marketplace review ticket [`ECOHELP-195276`](https://ecosystem.atlassian.net/browse/ECOHELP-195276)). It also ships 10 tools over Atlassian MCP (`rovo:mcp`) with an [open-source `shipgate-preflight` agent skill](skills/shipgate-preflight), the ShipGate Guardian Rovo agent and skill, and Teamwork Graph context.
+
+[![Watch the 3:09 demo video](https://img.shields.io/badge/Demo%20video-3%3A09-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/_-1OyZO6SCg)
+[![Try the 0-login Playground](https://img.shields.io/badge/Playground-0%20login%2C%20runs%20in%20your%20browser-3465CE?style=for-the-badge)](https://keyrook-com.github.io/keyrook-shipgate/)
+
+**[Watch the 3:09 demo video](https://youtu.be/_-1OyZO6SCg)** · **[Try the scanner in your browser](https://keyrook-com.github.io/keyrook-shipgate/)** (no login, no install, no network calls: the page runs ShipGate's real `src/core` engines client-side)
+
+**Measured on the real engines** ([`docs/BENCHMARK.md`](docs/BENCHMARK.md), reproducible with `npm run benchmark`, synthetic data):
+
+- **97.9% recall** (138/141 planted secrets: all 54 detectors in two contexts each, Base64 Kubernetes/Docker payloads, zero-width obfuscation, custom prefixes, PII/PCI) at a **3.0% false-positive rate** (3/101 realistic benign tickets, logs and configs). No detected secret survives redaction, and findings never hold a raw value.
+- **Prompt-injection shield:** 33/33 attacks across its 11 named patterns, plus 4/6 Base64-hidden payloads; 3/40 normal Jira sentences get an advisory warning.
+- **0.7 ms** median for scan + redaction + shield + score on a 10 KB ticket (Apple M2, Node 22). The secret scanner grows linearly on all 27 adversarial inputs up to 100 KB (worst: 21 ms at 50 KB); one shield pattern grows quadratically on a crafted 50 KB comment (1.9 s), as documented in the benchmark.
 
 ![Keyrook ShipGate project command center in Jira](docs/images/project-dashboard.png)
 
@@ -54,7 +66,7 @@ ShipGate puts a gate where that context lives:
 - **Custom fields, 90-day JQL backfill, and alert labels:** scans Jira summaries, descriptions, comments, and `customfield_*` text/ADF fields on create/edit/comment, Confluence pages on create/edit, and up to 50 historical issues per pass via **Historical backfill**. Work items with open high or critical leaks get `shipgate-secret-alert`, removed automatically once resolved.
 - **Zero raw secrets and HMAC blast radius:** stores only masked previews (`ghp_****2O4o`) and keyed HMAC-SHA256 fingerprints. Matching fingerprints across sibling Jira issues and Confluence pages surface the permission-filtered **blast radius** with one-click **Rotate all (N)** and provider-specific rotation steps (`howToFix`).
 - **1-click `Redact in Jira` and Pre-paste sanitizer:** scrub logs in memory before posting (`Sanitize & comment`, Confluence `Sanitize draft`, `sanitize-before-post`), or click **Redact in Jira** on an exposed issue field or comment to replace the raw token inside Jira ADF with `[REDACTED:<RULE>]` while keeping the finding open (`Removed, not rotated`) until rotated at its issuer.
-- **Prompt-injection shield and optional auto-comment:** flags 12 indirect prompt-injection and secret-exfiltration patterns across ticket and runbook text with an amber warning in Jira and `trustBoundary` metadata over Rovo/MCP. Project admins can also enable redacted warning comments on new leaks.
+- **Prompt-injection shield and optional auto-comment:** flags 11 prompt-injection & exfiltration patterns plus Base64 payload inspection across ticket and runbook text with an amber warning in Jira and `trustBoundary` metadata over Rovo/MCP. Project admins can also enable redacted warning comments on new leaks.
 
 ![Pre-paste sanitizer scrubbing synthetic credentials in memory](docs/images/prepaste-sanitizer.png)
 
@@ -205,7 +217,8 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the cryptographic key-der
 | `src/actions/`, `src/resolvers/`, `src/triggers/`, `src/validators/` | Entry points for the 10 Rovo/MCP tools, 5 Jira Automation actions, UI Kit resolvers, product events, dynamic Confluence byline properties, and Jira workflow validators. |
 | `src/frontend/` | UI Kit 2 (`render: native`) surfaces: Jira issue panel, Jira right-sidebar issue context (with live cross-module sync), Jira project page, Jira dashboard gadget, Jira Automation action config form, Confluence page byline, and tri-mode Confluence Release Readiness macro. |
 | `skills/shipgate-preflight/` | The Forge `rovo:skill` and the open-source agent skill. One folder serves both. |
-| `tools/`, `examples/` | Zero-dependency `sg1` receipt inspector CLI, ready-to-copy MCP client configs (`examples/mcp/`), and GitHub Actions / Bitbucket Pipelines workflow templates. |
+| `tools/`, `examples/` | Zero-dependency `sg1` receipt inspector CLI, the reproducible scanner benchmark and the Playground builder, ready-to-copy MCP client configs (`examples/mcp/`), and GitHub Actions / Bitbucket Pipelines workflow templates. |
+| `docs/index.html` | The 0-login Playground (GitHub Pages): `src/core` bundled for the browser with pure-JS SHA-256/HMAC and `Buffer` stand-ins, verified identical to Node by `npm run benchmark`. |
 
 ## Security model
 
@@ -227,6 +240,11 @@ npm run check
 ```
 
 `npm run check` runs the typecheck and the tests (312 tests across 27 test suites).
+
+```bash
+npm run benchmark          # recall, false positives, shield, latency and ReDoS growth (docs/BENCHMARK.md)
+npm run playground:build   # rebuild docs/index.html from src/core (npm run playground:check verifies it is current)
+```
 
 ```bash
 forge lint
